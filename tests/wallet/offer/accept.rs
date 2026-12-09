@@ -406,6 +406,165 @@ inscriptions:
   );
 }
 
+fn reinscribe(core: &mockcore::Handle, ord: &TestServer) -> (InscriptionId, InscriptionId, Txid) {
+  let (inscription, _) = inscribe_with_options(core, ord, None, 0);
+
+  let inscriptions = CommandBuilder::new("wallet inscriptions")
+    .core(core)
+    .ord(ord)
+    .run_and_deserialize_output::<Inscriptions>();
+
+  let reinscription = CommandBuilder::new(format!(
+    "wallet inscribe --file bar.txt --fee-rate 0 --reinscribe --satpoint {}",
+    inscriptions[0].location,
+  ))
+  .write("bar.txt", "BAR")
+  .core(core)
+  .ord(ord)
+  .run_and_deserialize_output::<Batch>();
+
+  core.mine_blocks(1);
+
+  (
+    inscription,
+    reinscription.inscriptions[0].id,
+    reinscription.reveal,
+  )
+}
+
+#[track_caller]
+fn accept_offer_for_inscription_on_reinscribed_sat(offer_reinscription: bool) {
+  let core = mockcore::spawn();
+
+  let ord = TestServer::spawn_with_server_args(&core, &[], &[]);
+
+  create_wallet(&core, &ord);
+
+  let (inscription, reinscription, txid) = reinscribe(&core, &ord);
+
+  let inscriptions = CommandBuilder::new("wallet inscriptions")
+    .core(&core)
+    .ord(&ord)
+    .run_and_deserialize_output::<Inscriptions>();
+
+  assert_eq!(inscriptions.len(), 2);
+  assert_eq!(inscriptions[0].location, inscriptions[1].location);
+
+  let offered = if offer_reinscription {
+    reinscription
+  } else {
+    inscription
+  };
+
+  let inscription_address = Address::from_script(
+    &core.tx_by_id(txid).output[0].script_pubkey,
+    Network::Bitcoin,
+  )
+  .unwrap();
+
+  core
+    .state()
+    .remove_wallet_address(inscription_address.clone());
+
+  let create = CommandBuilder::new(format!(
+    "wallet offer create --inscription {offered} --amount 1btc --fee-rate 0"
+  ))
+  .core(&core)
+  .ord(&ord)
+  .run_and_deserialize_output::<Create>();
+
+  let mut buyer_addresses = core.state().clear_wallet_addresses();
+  buyer_addresses.remove(&inscription_address);
+
+  core.state().add_wallet_address(inscription_address.clone());
+
+  CommandBuilder::new(format!(
+    "wallet offer accept --inscription {offered} --amount 1btc --psbt {}",
+    create.psbt
+  ))
+  .core(&core)
+  .ord(&ord)
+  .run_and_deserialize_output::<Accept>();
+
+  core.mine_blocks(1);
+
+  let inscriptions = CommandBuilder::new("wallet inscriptions")
+    .core(&core)
+    .ord(&ord)
+    .run_and_deserialize_output::<Inscriptions>();
+
+  assert!(inscriptions.is_empty());
+
+  core
+    .state()
+    .remove_wallet_address(inscription_address.clone());
+
+  for address in buyer_addresses {
+    core.state().add_wallet_address(address);
+  }
+
+  let inscriptions = CommandBuilder::new("wallet inscriptions")
+    .core(&core)
+    .ord(&ord)
+    .run_and_deserialize_output::<Inscriptions>();
+
+  assert_eq!(inscriptions.len(), 2);
+  assert_eq!(inscriptions[0].location, inscriptions[1].location);
+  assert!(
+    inscriptions
+      .iter()
+      .any(|output| output.inscription == inscription)
+  );
+  assert!(
+    inscriptions
+      .iter()
+      .any(|output| output.inscription == reinscription)
+  );
+}
+
+#[test]
+fn accepted_offer_for_inscription_transfers_reinscriptions_on_same_sat() {
+  accept_offer_for_inscription_on_reinscribed_sat(false);
+}
+
+#[test]
+fn accepted_offer_for_reinscription_transfers_inscriptions_on_same_sat() {
+  accept_offer_for_inscription_on_reinscribed_sat(true);
+}
+
+#[test]
+fn expected_outgoing_inscription_on_reinscribed_sat() {
+  let core = mockcore::spawn();
+
+  let ord = TestServer::spawn_with_server_args(&core, &[], &[]);
+
+  create_wallet(&core, &ord);
+
+  let (inscription, _, txid) = reinscribe(&core, &ord);
+
+  let tx = Transaction {
+    version: Version(2),
+    lock_time: LockTime::ZERO,
+    input: vec![TxIn {
+      previous_output: OutPoint { txid, vout: 0 },
+      script_sig: ScriptBuf::new(),
+      sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+      witness: Witness::new(),
+    }],
+    output: vec![TxOut {
+      value: Amount::from_sat(100),
+      script_pubkey: core.state().new_address(true).into(),
+    }],
+  };
+
+  error_case(
+    &core,
+    &ord,
+    tx,
+    &format!("error: unexpected outgoing inscription {inscription}\n"),
+  );
+}
+
 #[test]
 fn outgoing_does_not_contain_runes() {
   let core = mockcore::builder().network(Network::Regtest).build();

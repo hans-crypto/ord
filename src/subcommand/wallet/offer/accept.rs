@@ -70,16 +70,20 @@ impl Accept {
     };
 
     ensure! {
-      inscriptions.len() <= 1,
+      inscriptions.len() <= 1
+        || wallet
+          .inscriptions()
+          .values()
+          .any(|on_sat| inscriptions.iter().all(|id| on_sat.contains(id))),
       "outgoing input {} contains {} inscriptions", outgoing, inscriptions.len(),
     }
 
-    let Some(inscription) = inscriptions.into_iter().next() else {
+    let Some(&inscription) = inscriptions.first() else {
       bail!("outgoing input contains no inscriptions");
     };
 
     ensure! {
-      inscription == self.inscription,
+      inscriptions.contains(&self.inscription),
       "unexpected outgoing inscription {inscription}",
     }
 
