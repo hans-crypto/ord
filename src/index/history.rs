@@ -258,6 +258,202 @@ impl Index {
     self.load_moves(&rtx, keys, page_size)
   }
 
+  /// Rolls the index back to its oldest savepoint, the deepest state ord
+  /// returns to after a reorg. A history backfill is written at that height,
+  /// so the savepoint taken after it lies as deep as the one it replaces, and
+  /// a reorg never restores a state that holds an orphaned block. Returns
+  /// whether the index had a savepoint.
+  pub(crate) fn restore_oldest_savepoint(&self) -> Result<bool> {
+    let mut wtx = self.begin_write()?;
+
+    let Some(oldest) = wtx.list_persistent_savepoints()?.min() else {
+      return Ok(false);
+    };
+
+    let savepoint = wtx.get_persistent_savepoint(oldest)?;
+    wtx.restore_savepoint(&savepoint)?;
+    wtx.commit()?;
+
+    Ok(true)
+  }
+
+  /// Copies the history that `scratch` recorded into this index, which was
+  /// built without it, and turns recording on. `scratch` indexed the same
+  /// blocks with only inscriptions and their history, so before anything is
+  /// written every inscription must have the same id, number, height and
+  /// location in both. A lost inscription's offset counts the sats lost since
+  /// the index's first block, which is earlier with `--index-sats` or
+  /// `--index-addresses`, so lost locations differ by the sats this index lost
+  /// before `scratch` began, and the copied rows are shifted by that.
+  ///
+  /// Restoring a savepoint taken before the backfill would delete the
+  /// history, so those savepoints are replaced by one taken after it. Call
+  /// `restore_oldest_savepoint` first, so that one lies as deep.
+  ///
+  /// Returns the number of inscriptions and of history rows.
+  pub(crate) fn backfill_history(&self, scratch: &Index) -> Result<(u64, u64)> {
+    ensure!(
+      self.index_inscriptions,
+      "index at `{}` does not index inscriptions",
+      self.path.display()
+    );
+
+    ensure!(
+      !self.index_inscription_history,
+      "index at `{}` already records inscription history",
+      self.path.display()
+    );
+
+    ensure!(
+      scratch.index_inscriptions && scratch.index_inscription_history,
+      "`{}` is not a history backfill",
+      scratch.path.display()
+    );
+
+    let height = self.block_height()?;
+
+    ensure!(
+      height == scratch.block_height()?
+        && self.block_hash(height.map(|height| height.n()))?
+          == scratch.block_hash(height.map(|height| height.n()))?,
+      "history backfill at `{}` is not at the index's block",
+      scratch.path.display()
+    );
+
+    let lost_sats = |index: &Index| -> Result<i128> {
+      Ok(i128::from(
+        index
+          .database
+          .begin_read()?
+          .open_table(STATISTIC_TO_COUNT)?
+          .get(&Statistic::LostSats.key())?
+          .map(|lost_sats| lost_sats.value())
+          .unwrap_or_default(),
+      ))
+    };
+
+    let lost_sats_before_scratch = lost_sats(self)? - lost_sats(scratch)?;
+
+    let shift = |satpoint: SatPoint| -> Result<SatPoint> {
+      if satpoint.outpoint != OutPoint::null() {
+        return Ok(satpoint);
+      }
+
+      Ok(SatPoint {
+        offset: u64::try_from(i128::from(satpoint.offset) + lost_sats_before_scratch)?,
+        ..satpoint
+      })
+    };
+
+    let rtx = scratch.database.begin_read()?;
+    let mut wtx = self.begin_write()?;
+
+    let inscriptions = {
+      let ours = wtx.open_table(SEQUENCE_NUMBER_TO_INSCRIPTION_ENTRY)?;
+      let theirs = rtx.open_table(SEQUENCE_NUMBER_TO_INSCRIPTION_ENTRY)?;
+      let our_satpoints = wtx.open_table(SEQUENCE_NUMBER_TO_SATPOINT)?;
+      let their_satpoints = rtx.open_table(SEQUENCE_NUMBER_TO_SATPOINT)?;
+
+      ensure!(
+        ours.len()? == theirs.len()?,
+        "index has {} inscriptions, history backfill has {}",
+        ours.len()?,
+        theirs.len()?
+      );
+
+      for (our, their) in ours.iter()?.zip(theirs.iter()?) {
+        let (sequence_number, our) = our?;
+        let (their_sequence_number, their) = their?;
+        let sequence_number = sequence_number.value();
+        let our = InscriptionEntry::load(our.value());
+        let their = InscriptionEntry::load(their.value());
+
+        ensure!(
+          sequence_number == their_sequence_number.value()
+            && our.id == their.id
+            && our.inscription_number == their.inscription_number
+            && our.height == their.height,
+          "inscription with sequence number {sequence_number} is {} in the index and {} in the history backfill",
+          our.id,
+          their.id,
+        );
+
+        let our_satpoint = our_satpoints
+          .get(sequence_number)?
+          .map(|satpoint| SatPoint::load(*satpoint.value()));
+
+        let their_satpoint = their_satpoints
+          .get(sequence_number)?
+          .map(|satpoint| shift(SatPoint::load(*satpoint.value())))
+          .transpose()?;
+
+        ensure!(
+          our_satpoint == their_satpoint,
+          "inscription {} is at {our_satpoint:?} in the index and at {their_satpoint:?} in the history backfill",
+          our.id,
+        );
+      }
+
+      ours.len()?
+    };
+
+    let moves = {
+      let mut entries = wtx.open_table(HISTORY_KEY_TO_HISTORY_ENTRY)?;
+
+      for row in rtx.open_table(HISTORY_KEY_TO_HISTORY_ENTRY)?.iter()? {
+        let (key, value) = row?;
+        let mut entry = HistoryEntry::load(value.value());
+        entry.new_satpoint = shift(entry.new_satpoint)?;
+        entries.insert(key.value(), entry.store())?;
+      }
+
+      entries.len()?
+    };
+
+    macro_rules! copy {
+      ($table:expr) => {{
+        let mut ours = wtx.open_table($table)?;
+        for row in rtx.open_table($table)?.iter()? {
+          let (key, value) = row?;
+          ours.insert(key.value(), value.value())?;
+        }
+      }};
+    }
+
+    copy!(SCRIPT_PUBKEY_TO_HISTORY);
+    copy!(SEQUENCE_NUMBER_TO_HISTORY);
+    copy!(TRANSACTION_ID_TO_HISTORY);
+
+    let savepoints = wtx.list_persistent_savepoints()?.collect::<Vec<u64>>();
+
+    for savepoint in savepoints {
+      wtx.delete_persistent_savepoint(savepoint)?;
+    }
+
+    {
+      let mut statistics = wtx.open_table(STATISTIC_TO_COUNT)?;
+      Self::set_statistic(&mut statistics, Statistic::IndexInscriptionHistory, 1)?;
+      Self::set_statistic(
+        &mut statistics,
+        Statistic::LastSavepointHeight,
+        height
+          .map(|height| u64::from(height.n()))
+          .unwrap_or_default(),
+      )?;
+    }
+
+    wtx.set_quick_repair(true);
+    wtx.commit()?;
+
+    if !matches!(self.durability, redb::Durability::None) {
+      let wtx = self.begin_write()?;
+      wtx.persistent_savepoint()?;
+      wtx.commit()?;
+    }
+
+    Ok((inscriptions, moves))
+  }
+
   fn load_moves(
     &self,
     rtx: &ReadTransaction,
@@ -911,6 +1107,413 @@ pub(super) mod tests {
     wtx.commit().unwrap();
 
     assert_eq!(page(&context, 2), (txids[4..5].to_vec(), false));
+  }
+
+  /// Mines a creation, a transfer, a move to fees, a lost creation, a burn
+  /// and an unbound creation. Returns the lost inscription.
+  fn mine_every_kind_of_move(context: &Context) -> InscriptionId {
+    context.mine_blocks(5);
+
+    context.core.broadcast_tx(TransactionTemplate {
+      inputs: &[(1, 0, 0, inscription("text/plain", "a").to_witness())],
+      recipient: Some(address(0)),
+      ..default()
+    });
+    context.mine_blocks(1);
+
+    context.core.broadcast_tx(TransactionTemplate {
+      inputs: &[(6, 1, 0, Default::default())],
+      recipient: Some(address(1)),
+      ..default()
+    });
+    context.mine_blocks(1);
+
+    context.core.broadcast_tx(TransactionTemplate {
+      inputs: &[(7, 1, 0, Default::default())],
+      fee: 50 * COIN_VALUE,
+      outputs: 0,
+      ..default()
+    });
+    context.mine_blocks(1);
+
+    let lost = context.core.broadcast_tx(TransactionTemplate {
+      inputs: &[(2, 0, 0, inscription("text/plain", "b").to_witness())],
+      fee: 50 * COIN_VALUE,
+      ..default()
+    });
+    context.mine_blocks_with_subsidy(1, 0);
+
+    context.core.broadcast_tx(TransactionTemplate {
+      inputs: &[(3, 0, 0, inscription("text/plain", "c").to_witness())],
+      recipient: Some(address(0)),
+      ..default()
+    });
+    context.mine_blocks(1);
+
+    context.core.broadcast_tx(TransactionTemplate {
+      inputs: &[(10, 1, 0, Default::default())],
+      outputs: 0,
+      op_return_index: Some(0),
+      op_return_value: Some(50 * COIN_VALUE),
+      op_return: Some(
+        script::Builder::new()
+          .push_opcode(opcodes::all::OP_RETURN)
+          .into_script(),
+      ),
+      ..default()
+    });
+    context.mine_blocks(1);
+
+    context.core.broadcast_tx(TransactionTemplate {
+      inputs: &[(4, 0, 0, Default::default())],
+      fee: 50 * COIN_VALUE,
+      ..default()
+    });
+    context.mine_blocks(1);
+
+    context.core.broadcast_tx(TransactionTemplate {
+      inputs: &[(12, 1, 0, inscription("text/plain", "d").to_witness())],
+      ..default()
+    });
+    context.mine_blocks(1);
+
+    InscriptionId {
+      txid: lost,
+      index: 0,
+    }
+  }
+
+  fn scratch(context: &Context, height_limit: Option<u32>) -> Index {
+    let scratch = Index::open(
+      &context
+        .index
+        .settings
+        .for_history_backfill(context.tempdir.path().join("scratch.redb"), height_limit),
+    )
+    .unwrap();
+    scratch.update().unwrap();
+    scratch
+  }
+
+  fn backfill(context: &Context) -> Result<(u64, u64)> {
+    context.index.restore_oldest_savepoint().unwrap();
+    let height = context.index.block_height().unwrap().unwrap().n();
+    context
+      .index
+      .backfill_history(&scratch(context, Some(height + 1)))
+  }
+
+  /// An index of the same blocks that recorded history while indexing.
+  fn reference(context: &Context) -> Index {
+    let reference = Index::open(
+      &context
+        .index
+        .settings
+        .with_inscription_history_at(context.tempdir.path().join("reference.redb")),
+    )
+    .unwrap();
+    reference.update().unwrap();
+    reference
+  }
+
+  fn history_tables(index: &Index) -> Vec<String> {
+    let rtx = index.database.begin_read().unwrap();
+    let mut rows = Vec::new();
+
+    macro_rules! dump {
+      ($table:expr) => {
+        match rtx.open_table($table) {
+          Err(redb::TableError::TableDoesNotExist(_)) => {}
+          table => {
+            for row in table.unwrap().iter().unwrap() {
+              let (key, value) = row.unwrap();
+              rows.push(format!(
+                "{} {:?} {:?}",
+                stringify!($table),
+                key.value(),
+                value.value()
+              ));
+            }
+          }
+        }
+      };
+    }
+
+    dump!(HISTORY_KEY_TO_HISTORY_ENTRY);
+    dump!(SCRIPT_PUBKEY_TO_HISTORY);
+    dump!(SEQUENCE_NUMBER_TO_HISTORY);
+    dump!(TRANSACTION_ID_TO_HISTORY);
+
+    rows
+  }
+
+  fn add_to_lost_location(context: &Context, lost: InscriptionId, sats: u64) {
+    let wtx = context.index.begin_write().unwrap();
+    {
+      let sequence_number = wtx
+        .open_table(INSCRIPTION_ID_TO_SEQUENCE_NUMBER)
+        .unwrap()
+        .get(&lost.store())
+        .unwrap()
+        .unwrap()
+        .value();
+      let mut satpoints = wtx.open_table(SEQUENCE_NUMBER_TO_SATPOINT).unwrap();
+      let mut satpoint = SatPoint::load(*satpoints.get(sequence_number).unwrap().unwrap().value());
+      satpoint.offset += sats;
+      satpoints
+        .insert(sequence_number, &satpoint.store())
+        .unwrap();
+    }
+    wtx.commit().unwrap();
+  }
+
+  #[test]
+  fn backfill_records_the_history_an_index_built_with_it_records() {
+    for args in [
+      vec![],
+      vec!["--index-sats"],
+      vec!["--index-addresses", "--index-sats"],
+    ] {
+      let context = Context::builder().args(args).build();
+      mine_every_kind_of_move(&context);
+
+      let reference = reference(&context);
+      let expected = history_tables(&reference);
+      assert!(expected.len() > 6, "{expected:#?}");
+
+      assert_eq!(history_tables(&context.index), Vec::<String>::new());
+
+      let (inscriptions, moves) = backfill(&context).unwrap();
+      assert_eq!(inscriptions, 4);
+      assert_eq!(
+        moves,
+        reference
+          .database
+          .begin_read()
+          .unwrap()
+          .open_table(HISTORY_KEY_TO_HISTORY_ENTRY)
+          .unwrap()
+          .len()
+          .unwrap()
+      );
+
+      pretty_assert_eq!(history_tables(&context.index), expected);
+      assert_eq!(
+        context.index.statistic(Statistic::IndexInscriptionHistory),
+        1
+      );
+    }
+  }
+
+  /// With `--index-sats` the index counts lost sats from block 0, and a
+  /// history backfill only from the first inscription height. Such an index
+  /// is simulated by adding the same lost sats to its count and to its lost
+  /// inscription's location.
+  #[test]
+  fn backfill_shifts_lost_locations_by_the_sats_lost_before_it_began() {
+    let context = Context::builder().arg("--index-sats").build();
+    let lost = mine_every_kind_of_move(&context);
+    let lost_before = 7 * COIN_VALUE;
+
+    let reference_offset = {
+      let reference = reference(&context);
+      let (moves, _) = reference
+        .get_inscription_history_paginated(lost, 100, 0)
+        .unwrap()
+        .unwrap();
+      assert_eq!(moves[0].new_satpoint.outpoint, OutPoint::null());
+      moves[0].new_satpoint.offset
+    };
+
+    add_to_lost_location(&context, lost, lost_before);
+
+    let wtx = context.index.begin_write().unwrap();
+    {
+      let mut statistics = wtx.open_table(STATISTIC_TO_COUNT).unwrap();
+      let lost_sats = statistics
+        .get(&Statistic::LostSats.key())
+        .unwrap()
+        .unwrap()
+        .value();
+      Index::set_statistic(
+        &mut statistics,
+        Statistic::LostSats,
+        lost_sats + lost_before,
+      )
+      .unwrap();
+    }
+    wtx.commit().unwrap();
+
+    backfill(&context).unwrap();
+
+    let (moves, _) = context
+      .index
+      .get_inscription_history_paginated(lost, 100, 0)
+      .unwrap()
+      .unwrap();
+    assert_eq!(
+      moves[0].new_satpoint,
+      SatPoint {
+        outpoint: OutPoint::null(),
+        offset: reference_offset + lost_before,
+      }
+    );
+  }
+
+  #[test]
+  fn backfill_refuses_an_inscription_at_another_location() {
+    let context = Context::builder().build();
+    let lost = mine_every_kind_of_move(&context);
+
+    add_to_lost_location(&context, lost, 1);
+
+    let error = backfill(&context).unwrap_err().to_string();
+    assert!(
+      error.starts_with(&format!("inscription {lost} is at Some(")),
+      "{error}"
+    );
+    assert_eq!(history_tables(&context.index), Vec::<String>::new());
+    assert_eq!(
+      context.index.statistic(Statistic::IndexInscriptionHistory),
+      0
+    );
+  }
+
+  #[test]
+  fn backfill_refuses_a_scratch_at_another_height() {
+    let context = Context::builder().build();
+    mine_every_kind_of_move(&context);
+    let height = context.index.block_height().unwrap().unwrap().n();
+
+    assert_eq!(
+      context
+        .index
+        .backfill_history(&scratch(&context, Some(height)))
+        .unwrap_err()
+        .to_string(),
+      format!(
+        "history backfill at `{}` is not at the index's block",
+        context.tempdir.path().join("scratch.redb").display()
+      )
+    );
+  }
+
+  #[test]
+  fn backfill_refuses_an_index_that_already_records_history() {
+    let context = Context::builder()
+      .arg("--index-inscription-history")
+      .build();
+    mine_every_kind_of_move(&context);
+
+    assert_eq!(
+      backfill(&context).unwrap_err().to_string(),
+      format!(
+        "index at `{}` already records inscription history",
+        context.index.path.display()
+      )
+    );
+  }
+
+  /// The backfill first rolls the index back to its oldest savepoint, so the
+  /// savepoint taken after it lies below the tip the index had reached. A
+  /// reorg of that tip then restores a state without the orphaned block, and
+  /// the history ends up as if it had been recorded from the start.
+  #[test]
+  fn a_reorg_of_the_tip_the_index_had_reached_rolls_back_cleanly() {
+    let mut context = Context::builder().build();
+    context.index.set_durability(redb::Durability::Immediate);
+    mine_every_kind_of_move(&context);
+    let tip = context.index.block_height().unwrap().unwrap();
+
+    backfill(&context).unwrap();
+    assert!(context.index.block_height().unwrap().unwrap() < tip);
+
+    let settings = context
+      .index
+      .settings
+      .with_inscription_history_at(context.index.path.clone());
+    let Context {
+      index,
+      core,
+      tempdir,
+    } = context;
+    drop(index);
+    let mut index = Index::open(&settings).unwrap();
+    index.set_durability(redb::Durability::Immediate);
+
+    index.update().unwrap();
+    assert_eq!(index.block_height().unwrap(), Some(tip));
+
+    core.invalidate_tip();
+    core.mine_blocks(2);
+    index.update().unwrap();
+    assert_eq!(index.block_height().unwrap(), Some(Height(tip.n() + 1)));
+
+    let reference =
+      Index::open(&settings.with_inscription_history_at(tempdir.path().join("reference.redb")))
+        .unwrap();
+    reference.update().unwrap();
+
+    let expected = history_tables(&reference);
+    assert!(expected.len() > 6, "{expected:#?}");
+    pretty_assert_eq!(history_tables(&index), expected);
+  }
+
+  /// The backfill deletes the savepoints from before it and leaves one of its
+  /// own, which is the only one until ord takes its next. A reorg of a block
+  /// indexed in between restores it.
+  #[test]
+  fn the_backfill_leaves_a_savepoint_for_the_blocks_after_it() {
+    let mut context = Context::builder().build();
+    context.index.set_durability(redb::Durability::Immediate);
+    mine_every_kind_of_move(&context);
+
+    backfill(&context).unwrap();
+    let height = context.index.block_height().unwrap().unwrap().n();
+
+    assert_eq!(
+      context
+        .index
+        .begin_write()
+        .unwrap()
+        .list_persistent_savepoints()
+        .unwrap()
+        .count(),
+      1
+    );
+
+    let settings = context
+      .index
+      .settings
+      .with_inscription_history_at(context.index.path.clone());
+    let Context {
+      index,
+      core,
+      tempdir,
+    } = context;
+    drop(index);
+    let mut index = Index::open(&settings).unwrap();
+    index.set_durability(redb::Durability::Immediate);
+
+    while core.height() > u64::from(height) + 1 {
+      core.invalidate_tip();
+    }
+    index.update().unwrap();
+    assert_eq!(index.block_height().unwrap(), Some(Height(height + 1)));
+
+    core.invalidate_tip();
+    core.mine_blocks(2);
+    index.update().unwrap();
+    assert_eq!(index.block_height().unwrap(), Some(Height(height + 2)));
+
+    let reference =
+      Index::open(&settings.with_inscription_history_at(tempdir.path().join("reference.redb")))
+        .unwrap();
+    reference.update().unwrap();
+
+    let expected = history_tables(&reference);
+    assert!(expected.len() > 6, "{expected:#?}");
+    pretty_assert_eq!(history_tables(&index), expected);
   }
 
   #[test]

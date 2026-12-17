@@ -540,6 +540,39 @@ impl Settings {
     self.data_dir.as_ref().unwrap().into()
   }
 
+  /// Settings for the index `ord index backfill-history` records history in:
+  /// the same chain, node and settings, indexing only inscriptions and their
+  /// history, at `path`, up to `height_limit`.
+  pub(crate) fn for_history_backfill(&self, path: PathBuf, height_limit: Option<u32>) -> Self {
+    Self {
+      height_limit,
+      index: Some(path),
+      index_addresses: false,
+      index_inscription_history: true,
+      index_runes: false,
+      index_sats: false,
+      index_transactions: false,
+      no_index_inscriptions: false,
+      ..self.clone()
+    }
+  }
+
+  #[cfg(test)]
+  pub(crate) fn with_inscription_history_at(&self, path: PathBuf) -> Self {
+    Self {
+      index: Some(path),
+      index_inscription_history: true,
+      ..self.clone()
+    }
+  }
+
+  pub(crate) fn without_inscription_history(&self) -> Self {
+    Self {
+      index_inscription_history: false,
+      ..self.clone()
+    }
+  }
+
   pub fn first_inscription_height(&self) -> u32 {
     if self.integration_test {
       0
