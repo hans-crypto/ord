@@ -1,0 +1,18 @@
+<h1>Inscription History of <a href={{ self.subject.href() }}>{{ self.subject }}</a></h1>
+%% if self.moves.is_empty() {
+<h3>No inscription moves</h3>
+%% } else {
+{{ Trusted(InscriptionMovesHtml { chain: self.chain, moves: &self.moves }) }}
+<div class=center>
+%% if let Some(prev_page) = &self.prev_page {
+  <a class=prev href={{ self.subject.history_path() }}/{{ prev_page }}>prev</a>
+%% } else {
+prev
+%% }
+%% if let Some(next_page) = &self.next_page {
+  <a class=next href={{ self.subject.history_path() }}/{{ next_page }}>next</a>
+%% } else {
+next
+%% }
+</div>
+%% }

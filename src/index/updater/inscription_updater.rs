@@ -18,6 +18,9 @@ pub(super) struct Flotsam {
   inscription_id: InscriptionId,
   offset: u64,
   origin: Origin,
+  /// The transaction the inscription floats in. When it goes to fees this
+  /// stays the fee-paying transaction while the coinbase places it.
+  txid: Txid,
 }
 
 #[derive(Debug, Clone)]
@@ -35,6 +38,8 @@ enum Origin {
   Old {
     sequence_number: u32,
     old_satpoint: SatPoint,
+    /// Only filled with `--index-inscription-history`.
+    old_script_pubkey: Vec<u8>,
   },
 }
 
@@ -45,6 +50,7 @@ pub(super) struct InscriptionUpdater<'a, 'tx> {
   pub(super) flotsam: Vec<Flotsam>,
   pub(super) gallery_sequence_numbers: &'a mut Table<'tx, u32, ()>,
   pub(super) height: u32,
+  pub(super) history: Option<HistoryWriter<'tx>>,
   pub(super) home_inscription_count: u64,
   pub(super) home_inscriptions: &'a mut Table<'tx, u32, InscriptionIdValue>,
   pub(super) id_to_sequence_number: &'a mut Table<'tx, InscriptionIdValue, u32>,
@@ -121,7 +127,13 @@ impl InscriptionUpdater<'_, '_> {
           origin: Origin::Old {
             sequence_number,
             old_satpoint,
+            old_script_pubkey: if self.history.is_some() {
+              input_utxo_entries[input_index].script_pubkey().to_vec()
+            } else {
+              Vec::new()
+            },
           },
+          txid,
         });
 
         inscribed_offsets
@@ -211,6 +223,7 @@ impl InscriptionUpdater<'_, '_> {
               || inscription.payload.unrecognized_even_field,
             vindicated: curse.is_some() && jubilant,
           },
+          txid,
         });
 
         inscribed_offsets
@@ -296,17 +309,13 @@ impl InscriptionUpdater<'_, '_> {
           offset: flotsam.offset - output_value,
         };
 
-        new_locations.push((
-          new_satpoint,
-          inscriptions.next().unwrap(),
-          txout.script_pubkey.is_op_return(),
-        ));
+        new_locations.push((new_satpoint, inscriptions.next().unwrap(), txout));
       }
 
       output_value = end;
     }
 
-    for (new_satpoint, flotsam, op_return) in new_locations.into_iter() {
+    for (new_satpoint, flotsam, txout) in new_locations.into_iter() {
       let output_utxo_entry =
         &mut output_utxo_entries[usize::try_from(new_satpoint.outpoint.vout).unwrap()];
 
@@ -314,7 +323,7 @@ impl InscriptionUpdater<'_, '_> {
         input_sat_ranges,
         flotsam,
         new_satpoint,
-        op_return,
+        Some(txout),
         Some(output_utxo_entry),
         utxo_cache,
         index,
@@ -331,7 +340,7 @@ impl InscriptionUpdater<'_, '_> {
           input_sat_ranges,
           flotsam,
           new_satpoint,
-          false,
+          None,
           None,
           utxo_cache,
           index,
@@ -374,17 +383,22 @@ impl InscriptionUpdater<'_, '_> {
     input_sat_ranges: Option<&Vec<&[u8]>>,
     flotsam: Flotsam,
     new_satpoint: SatPoint,
-    op_return: bool,
+    txout: Option<&TxOut>,
     mut normal_output_utxo_entry: Option<&mut UtxoEntryBuf>,
     utxo_cache: &mut HashMap<OutPoint, UtxoEntryBuf>,
     index: &Index,
   ) -> Result {
+    let op_return = txout.is_some_and(|txout| txout.script_pubkey.is_op_return());
     let inscription_id = flotsam.inscription_id;
+    let mut history_old = None;
     let (unbound, sequence_number) = match flotsam.origin {
       Origin::Old {
         sequence_number,
         old_satpoint,
+        old_script_pubkey,
       } => {
+        history_old = Some((old_satpoint, old_script_pubkey));
+
         if op_return {
           let entry = InscriptionEntry::load(
             self
@@ -605,6 +619,48 @@ impl InscriptionUpdater<'_, '_> {
     });
 
     output_utxo_entry.push_inscription(sequence_number, satpoint.offset, index);
+
+    if let Some(history) = &mut self.history {
+      let mut flags = 0;
+
+      if op_return {
+        HistoryFlag::Burned.set(&mut flags);
+      }
+
+      if history_old.is_none() {
+        HistoryFlag::Created.set(&mut flags);
+      }
+
+      if unbound {
+        HistoryFlag::Unbound.set(&mut flags);
+      } else {
+        if satpoint.outpoint.txid != flotsam.txid {
+          HistoryFlag::Fee.set(&mut flags);
+        }
+
+        if satpoint.outpoint == OutPoint::null() {
+          HistoryFlag::Lost.set(&mut flags);
+        }
+      }
+
+      let (new_script_pubkey, value) = match txout {
+        Some(txout) if !unbound => (txout.script_pubkey.to_bytes(), txout.value.to_sat()),
+        _ => (Vec::new(), 0),
+      };
+
+      let (old_satpoint, old_script_pubkey) = history_old.unzip();
+
+      history.record(HistoryEntry {
+        flags,
+        new_satpoint: satpoint,
+        new_script_pubkey,
+        old_satpoint,
+        old_script_pubkey: old_script_pubkey.unwrap_or_default(),
+        sequence_number,
+        txid: flotsam.txid,
+        value,
+      })?;
+    }
 
     Ok(())
   }

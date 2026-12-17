@@ -8,6 +8,8 @@ pub struct StatusHtml {
   pub cursed_inscriptions: u64,
   pub height: Option<u32>,
   pub initial_sync_time: Duration,
+  #[serde(default)]
+  pub inscription_history_index: bool,
   pub inscription_index: bool,
   pub inscriptions: u64,
   pub json_api: bool,

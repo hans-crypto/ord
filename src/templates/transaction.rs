@@ -5,6 +5,9 @@ pub struct TransactionHtml {
   pub chain: Chain,
   pub etching: Option<SpacedRune>,
   pub inscription_count: u32,
+  /// Moves recorded for this transaction, with `--index-inscription-history`.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub inscription_history: Option<api::InscriptionHistory>,
   pub transaction: Transaction,
   pub txid: Txid,
 }
@@ -49,6 +52,7 @@ mod tests {
         chain: Chain::Mainnet,
         etching: None,
         inscription_count: 0,
+        inscription_history: None,
         txid: transaction.compute_txid(),
         transaction,
       }.to_string(),

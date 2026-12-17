@@ -1,6 +1,10 @@
 use {
   self::{inscription_updater::InscriptionUpdater, rune_updater::RuneUpdater},
-  super::{fetcher::Fetcher, *},
+  super::{
+    fetcher::Fetcher,
+    history::{HistoryFlag, HistoryWriter},
+    *,
+  },
   futures::future::try_join_all,
   tokio::sync::{
     broadcast::{self, error::TryRecvError},
@@ -8,6 +12,8 @@ use {
   },
 };
 
+#[cfg(test)]
+mod history_tests;
 mod inscription_updater;
 mod rune_updater;
 
@@ -513,6 +519,11 @@ impl Updater<'_> {
       flotsam: Vec::new(),
       gallery_sequence_numbers: &mut gallery_sequence_numbers,
       height: self.height,
+      history: if self.index.index_inscription_history && index_inscriptions {
+        Some(HistoryWriter::new(wtx, self.height)?)
+      } else {
+        None
+      },
       home_inscription_count,
       home_inscriptions: &mut home_inscriptions,
       id_to_sequence_number: inscription_id_to_sequence_number,

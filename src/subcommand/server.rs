@@ -7,11 +7,12 @@ use {
   super::*,
   crate::templates::{
     AddressHtml, BlockHtml, BlocksHtml, ChildrenHtml, ClockSvg, CollectionsHtml, GalleriesHtml,
-    GalleryHtml, HomeHtml, InputHtml, InscriptionHtml, InscriptionsBlockHtml, InscriptionsHtml,
-    ItemHtml, OutputHtml, PageContent, PageHtml, ParentsHtml, PreviewAudioHtml, PreviewCodeHtml,
-    PreviewFontHtml, PreviewImageHtml, PreviewMarkdownHtml, PreviewModelHtml, PreviewPdfHtml,
-    PreviewTextHtml, PreviewUnknownHtml, PreviewVideoHtml, RareTxt, RuneHtml, RuneNotFoundHtml,
-    RunesHtml, SatHtml, SatscardHtml, TransactionHtml,
+    GalleryHtml, HistoryHtml, HistorySubject, HomeHtml, InputHtml, InscriptionHtml,
+    InscriptionsBlockHtml, InscriptionsHtml, ItemHtml, OutputHtml, PageContent, PageHtml,
+    ParentsHtml, PreviewAudioHtml, PreviewCodeHtml, PreviewFontHtml, PreviewImageHtml,
+    PreviewMarkdownHtml, PreviewModelHtml, PreviewPdfHtml, PreviewTextHtml, PreviewUnknownHtml,
+    PreviewVideoHtml, RareTxt, RuneHtml, RuneNotFoundHtml, RunesHtml, SatHtml, SatscardHtml,
+    TransactionHtml,
   },
   axum::{
     Router,
@@ -44,6 +45,7 @@ pub use server_config::ServerConfig;
 mod accept_encoding;
 mod accept_json;
 mod error;
+mod history;
 pub mod query;
 mod r;
 mod server_config;
@@ -242,6 +244,29 @@ impl Server {
           get(Self::gallery_paginated),
         )
         .route("/gallery/{inscription_query}/{item}", get(Self::item))
+        .route("/history/address/{address}", get(history::address))
+        .route(
+          "/history/address/{address}/{page}",
+          get(history::address_paginated),
+        )
+        .route("/history/block/{height}", get(history::block))
+        .route(
+          "/history/block/{height}/{page}",
+          get(history::block_paginated),
+        )
+        .route(
+          "/history/inscription/{inscription_id}",
+          get(history::inscription),
+        )
+        .route(
+          "/history/inscription/{inscription_id}/{page}",
+          get(history::inscription_paginated),
+        )
+        .route("/history/tx/{txid}", get(history::transaction))
+        .route(
+          "/history/tx/{txid}/{page}",
+          get(history::transaction_paginated),
+        )
         .route("/input/{block}/{transaction}/{input}", get(Self::input))
         .route("/inscription/{inscription_query}", get(Self::inscription))
         .route(
@@ -1384,11 +1409,23 @@ impl Server {
 
       let inscription_count = index.inscription_count(txid)?;
 
+      let inscription_history = if index.has_inscription_history_index() {
+        let (moves, more) = index.get_transaction_history_paginated(txid, PAGE_SIZE, 0)?;
+        Some(api::InscriptionHistory {
+          more,
+          moves,
+          page: 0,
+        })
+      } else {
+        None
+      };
+
       Ok(if accept_json {
         Json(api::Transaction {
           chain: server_config.chain,
           etching: index.get_etching(txid)?,
           inscription_count,
+          inscription_history,
           transaction,
           txid,
         })
@@ -1398,6 +1435,7 @@ impl Server {
           chain: server_config.chain,
           etching: index.get_etching(txid)?,
           inscription_count,
+          inscription_history,
           transaction,
           txid,
         }
@@ -1868,6 +1906,11 @@ impl Server {
           height: info.height,
           id: info.id,
           inscription,
+          latest_moves: if index.has_inscription_history_index() {
+            Some(index.get_latest_inscription_moves(info.id, 4)?)
+          } else {
+            None
+          },
           next: info.next,
           number: info.number,
           output: txout,
@@ -4000,6 +4043,8 @@ mod tests {
   <dd>false</dd>
   <dt>inscription index</dt>
   <dd>true</dd>
+  <dt>inscription history index</dt>
+  <dd>false</dd>
   <dt>rune index</dt>
   <dd>false</dd>
   <dt>sat index</dt>
@@ -9708,5 +9753,247 @@ next
       StatusCode::BAD_REQUEST,
       "outpoint 0000000000000000000000000000000000000000000000000000000000000000:0 may not be queried in batch",
     );
+  }
+
+  fn history_server() -> TestServer {
+    TestServer::builder()
+      .chain(Chain::Regtest)
+      .ord_flag("--index-addresses")
+      .ord_flag("--index-inscription-history")
+      .build()
+  }
+
+  /// Creates an inscription in block 2 and moves it to `address(1)` in block 3.
+  fn create_and_transfer(server: &TestServer) -> (InscriptionId, Txid, BlockHash) {
+    server.mine_blocks(1);
+
+    let txid = server.core.broadcast_tx(TransactionTemplate {
+      inputs: &[(1, 0, 0, inscription("text/plain", "hello").to_witness())],
+      recipient: Some(address(0)),
+      ..default()
+    });
+    server.mine_blocks(1);
+
+    let transfer_txid = server.core.broadcast_tx(TransactionTemplate {
+      inputs: &[(2, 1, 0, Default::default())],
+      recipient: Some(address(1)),
+      ..default()
+    });
+    let block_hash = server.mine_blocks(1)[0].block_hash();
+
+    (InscriptionId { txid, index: 0 }, transfer_txid, block_hash)
+  }
+
+  #[test]
+  fn history_routes_need_the_history_index() {
+    let server = TestServer::builder().chain(Chain::Regtest).build();
+    server.mine_blocks(1);
+
+    for path in [
+      format!("/history/tx/{}", txid(1)),
+      format!("/history/inscription/{}", inscription_id(1)),
+      "/history/block/1".to_string(),
+    ] {
+      server.assert_response(
+        path,
+        StatusCode::NOT_FOUND,
+        "this server has no inscription history index",
+      );
+    }
+  }
+
+  #[test]
+  fn transaction_page_shows_the_inscription_moves() {
+    let server = history_server();
+    let (id, transfer_txid, _) = create_and_transfer(&server);
+
+    let from = SatPoint {
+      outpoint: OutPoint::new(id.txid, 0),
+      offset: 0,
+    };
+    let to = SatPoint {
+      outpoint: OutPoint::new(transfer_txid, 0),
+      offset: 0,
+    };
+    let sender = Chain::Regtest
+      .address_from_script(&address(0).script_pubkey())
+      .unwrap();
+    let receiver = Chain::Regtest
+      .address_from_script(&address(1).script_pubkey())
+      .unwrap();
+
+    server.assert_response_regex(
+      format!("/tx/{transfer_txid}"),
+      StatusCode::OK,
+      format!(
+        r".*<h2>Inscription Moves</h2>
+<ul class=monospace>
+  <li>
+    <a href=/inscription/{id}>Inscription 0</a>
+    <dl>
+      <dt>moved by</dt>
+      <dd><a class=collapse href=/tx/{transfer_txid}>{transfer_txid}</a></dd>
+      <dt>block</dt>
+      <dd><a href=/block/3>3</a></dd>
+      <dt>from</dt>
+      <dd><a class=collapse href=/output/{}>{from}</a></dd>
+      <dt>from address</dt>
+      <dd><a class=collapse href=/address/{sender}>{sender}</a></dd>
+      <dt>to</dt>
+      <dd><a class=collapse href=/output/{}>{to}</a></dd>
+      <dt>to address</dt>
+      <dd><a class=collapse href=/address/{receiver}>{receiver}</a></dd>
+      <dt>value</dt>
+      <dd>5000000000</dd>
+    </dl>
+  </li>
+</ul>
+.*",
+        from.outpoint, to.outpoint,
+      ),
+    );
+  }
+
+  #[test]
+  fn transaction_page_has_no_moves_section_without_the_history_index() {
+    let server = TestServer::builder().chain(Chain::Regtest).build();
+    let (_, transfer_txid, _) = create_and_transfer(&server);
+
+    let body = server.get(format!("/tx/{transfer_txid}")).text().unwrap();
+
+    assert!(body.contains("<h1>Transaction"), "{body}");
+    assert!(!body.contains("Inscription Moves"), "{body}");
+  }
+
+  #[test]
+  fn transaction_page_has_no_moves_section_for_a_transaction_without_moves() {
+    let server = history_server();
+    server.mine_blocks(1);
+
+    let txid = server.core.broadcast_tx(TransactionTemplate {
+      inputs: &[(1, 0, 0, Default::default())],
+      ..default()
+    });
+    server.mine_blocks(1);
+
+    let body = server.get(format!("/tx/{txid}")).text().unwrap();
+
+    assert!(body.contains("<h1>Transaction"), "{body}");
+    assert!(!body.contains("Inscription Moves"), "{body}");
+  }
+
+  #[test]
+  fn inscription_page_shows_its_history() {
+    let server = history_server();
+    let (id, transfer_txid, _) = create_and_transfer(&server);
+
+    server.assert_response_regex(
+      format!("/inscription/{id}"),
+      StatusCode::OK,
+      format!(
+        r".*<dt>history</dt>
+  <dd>
+    <ul class=monospace>
+  <li>
+    <a href=/inscription/{id}>Inscription 0</a>
+    <dl>
+      <dt>created by</dt>
+      <dd><a class=collapse href=/tx/{}>.*</a></dd>
+.*
+      <dt>moved by</dt>
+      <dd><a class=collapse href=/tx/{transfer_txid}>{transfer_txid}</a></dd>
+.*
+    <div class=center>
+      <a href=/history/inscription/{id}>all \(2\)</a>
+    </div>
+  </dd>
+.*",
+        id.txid,
+      ),
+    );
+  }
+
+  #[test]
+  fn history_page_lists_moves_and_pages() {
+    let server = history_server();
+    let (id, _, _) = create_and_transfer(&server);
+
+    server.assert_response_regex(
+      format!("/history/inscription/{id}"),
+      StatusCode::OK,
+      format!(
+        r".*<title>Inscription History of Inscription 0</title>.*
+<h1>Inscription History of <a href=/inscription/{id}>Inscription 0</a></h1>
+<ul class=monospace>.*<dt>created by</dt>.*<dt>moved by</dt>.*</ul>\s*<div class=center>
+prev
+next
+</div>
+.*"
+      ),
+    );
+
+    server.assert_response_regex(
+      format!("/history/inscription/{id}/1"),
+      StatusCode::OK,
+      r".*<h3>No inscription moves</h3>.*",
+    );
+  }
+
+  #[test]
+  fn history_json() {
+    let server = history_server();
+    let (id, transfer_txid, block_hash) = create_and_transfer(&server);
+
+    let history = server.get_json::<api::InscriptionHistory>(format!("/history/inscription/{id}"));
+    assert_eq!(history.page, 0);
+    assert!(!history.more);
+    assert_eq!(
+      history
+        .moves
+        .iter()
+        .map(|inscription_move| (inscription_move.height, inscription_move.txid))
+        .collect::<Vec<_>>(),
+      [(2, id.txid), (3, transfer_txid)]
+    );
+
+    pretty_assert_eq!(
+      server
+        .get_json::<api::InscriptionHistory>(format!("/history/tx/{transfer_txid}"))
+        .moves,
+      history.moves[1..]
+    );
+
+    let receiver = Chain::Regtest
+      .address_from_script(&address(1).script_pubkey())
+      .unwrap();
+    pretty_assert_eq!(
+      server
+        .get_json::<api::InscriptionHistory>(format!("/history/address/{receiver}"))
+        .moves,
+      history.moves[1..]
+    );
+
+    let block = server.get_json::<api::BlockInscriptionHistory>("/history/block/3");
+    assert_eq!(block.hash, block_hash);
+    pretty_assert_eq!(block.moves, history.moves[1..]);
+
+    pretty_assert_eq!(
+      server
+        .get_json::<api::Transaction>(format!("/tx/{transfer_txid}"))
+        .inscription_history
+        .unwrap()
+        .moves,
+      history.moves[1..]
+    );
+  }
+
+  #[test]
+  fn transaction_json_has_no_history_field_without_the_history_index() {
+    let server = TestServer::builder().chain(Chain::Regtest).build();
+    let (_, transfer_txid, _) = create_and_transfer(&server);
+
+    let json = server.get_json::<serde_json::Value>(format!("/tx/{transfer_txid}"));
+    assert!(json.get("inscription_count").is_some(), "{json}");
+    assert!(json.get("inscription_history").is_none(), "{json}");
   }
 }

@@ -10,6 +10,9 @@ pub struct InscriptionHtml {
   pub height: u32,
   pub id: InscriptionId,
   pub inscription: Inscription,
+  /// The latest moves and the number of all moves, with
+  /// `--index-inscription-history`.
+  pub latest_moves: Option<(Vec<api::InscriptionMove>, u64)>,
   pub next: Option<InscriptionId>,
   pub number: i32,
   pub output: Option<TxOut>,

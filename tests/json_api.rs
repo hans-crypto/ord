@@ -591,6 +591,7 @@ fn get_transaction() {
       chain: Chain::Mainnet,
       etching: None,
       inscription_count: 0,
+      inscription_history: None,
       transaction,
       txid,
     }
@@ -634,6 +635,7 @@ fn get_status() {
       cursed_inscriptions: 0,
       height: Some(3),
       initial_sync_time: dummy_duration,
+      inscription_history_index: false,
       inscription_index: true,
       inscriptions: 1,
       json_api: true,
