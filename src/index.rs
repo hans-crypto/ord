@@ -5,6 +5,7 @@ use {
       OutPointValue, RuneEntryValue, RuneIdValue, SatPointValue, SatRange, TxidValue,
     },
     event::Event,
+    history::{HistoryEntry, HistoryEntryValue, HistoryKey},
     lot::Lot,
     reorg::Reorg,
     updater::Updater,
@@ -41,6 +42,7 @@ pub use self::entry::RuneEntry;
 pub(crate) mod entry;
 pub mod event;
 mod fetcher;
+mod history;
 mod lot;
 mod reorg;
 mod rtx;
@@ -59,6 +61,10 @@ define_multimap_table! { SEQUENCE_NUMBER_TO_CHILDREN, u32, u32 }
 define_table! { COLLECTION_SEQUENCE_NUMBER_TO_LATEST_CHILD_SEQUENCE_NUMBER, u32, u32 }
 define_table! { GALLERY_SEQUENCE_NUMBERS, u32, () }
 define_table! { HEIGHT_TO_BLOCK_HEADER, u32, &HeaderValue }
+define_table! { HISTORY_KEY_TO_HISTORY_ENTRY, HistoryKey, HistoryEntryValue }
+define_table! { SCRIPT_PUBKEY_TO_HISTORY, (&[u8], u32), HistoryKey }
+define_table! { SEQUENCE_NUMBER_TO_HISTORY, (u32, u32), HistoryKey }
+define_table! { TRANSACTION_ID_TO_HISTORY, (&TxidValue, u32), HistoryKey }
 define_table! { HEIGHT_TO_LAST_SEQUENCE_NUMBER, u32, u32 }
 define_table! { HOME_INSCRIPTIONS, u32, InscriptionIdValue }
 define_table! { INSCRIPTION_ID_TO_SEQUENCE_NUMBER, InscriptionIdValue, u32 }
@@ -96,6 +102,7 @@ pub(crate) enum Statistic {
   SatRanges = 14,
   UnboundInscriptions = 16,
   LastSavepointHeight = 17,
+  IndexInscriptionHistory = 18,
 }
 
 impl Statistic {
@@ -204,6 +211,7 @@ pub struct Index {
   genesis_block_coinbase_txid: Txid,
   height_limit: Option<u32>,
   index_addresses: bool,
+  index_inscription_history: bool,
   index_inscriptions: bool,
   index_runes: bool,
   index_sats: bool,
@@ -304,6 +312,13 @@ impl Index {
       Err(DatabaseError::Storage(StorageError::Io(error)))
         if error.kind() == io::ErrorKind::NotFound =>
       {
+        if settings.index_inscription_history_raw() {
+          ensure!(
+            settings.index_inscriptions_raw(),
+            "--index-inscription-history cannot be used with --no-index-inscriptions"
+          );
+        }
+
         log::info!("Creating new index");
 
         let database = Database::builder()
@@ -324,6 +339,14 @@ impl Index {
         tx.open_table(HEIGHT_TO_BLOCK_HEADER)?;
         tx.open_table(HEIGHT_TO_LAST_SEQUENCE_NUMBER)?;
         tx.open_table(HOME_INSCRIPTIONS)?;
+
+        if settings.index_inscription_history_raw() {
+          tx.open_table(HISTORY_KEY_TO_HISTORY_ENTRY)?;
+          tx.open_table(SCRIPT_PUBKEY_TO_HISTORY)?;
+          tx.open_table(SEQUENCE_NUMBER_TO_HISTORY)?;
+          tx.open_table(TRANSACTION_ID_TO_HISTORY)?;
+        }
+
         tx.open_table(INSCRIPTION_ID_TO_SEQUENCE_NUMBER)?;
         tx.open_table(INSCRIPTION_NUMBER_TO_SEQUENCE_NUMBER)?;
         tx.open_table(NUMBER_TO_OFFER)?;
@@ -351,6 +374,12 @@ impl Index {
             &mut statistics,
             Statistic::IndexInscriptions,
             u64::from(settings.index_inscriptions_raw()),
+          )?;
+
+          Self::set_statistic(
+            &mut statistics,
+            Statistic::IndexInscriptionHistory,
+            u64::from(settings.index_inscription_history_raw()),
           )?;
 
           Self::set_statistic(
@@ -426,6 +455,7 @@ impl Index {
     };
 
     let index_addresses;
+    let index_inscription_history;
     let index_runes;
     let index_sats;
     let index_transactions;
@@ -436,10 +466,20 @@ impl Index {
       let statistics = tx.open_table(STATISTIC_TO_COUNT)?;
       index_addresses = Self::is_statistic_set(&statistics, Statistic::IndexAddresses)?;
       index_inscriptions = Self::is_statistic_set(&statistics, Statistic::IndexInscriptions)?;
+      index_inscription_history =
+        Self::is_statistic_set(&statistics, Statistic::IndexInscriptionHistory)?;
       index_runes = Self::is_statistic_set(&statistics, Statistic::IndexRunes)?;
       index_sats = Self::is_statistic_set(&statistics, Statistic::IndexSats)?;
       index_transactions = Self::is_statistic_set(&statistics, Statistic::IndexTransactions)?;
     }
+
+    // History starts with the index. An index built without it would serve a
+    // history with a hole from genesis to now, so refuse instead.
+    ensure!(
+      !settings.index_inscription_history_raw() || index_inscription_history,
+      "index at `{}` was built without --index-inscription-history, rebuild the index to record inscription history",
+      path.display()
+    );
 
     let genesis_block_coinbase_transaction =
       settings.chain().genesis_block().coinbase().unwrap().clone();
@@ -464,6 +504,7 @@ impl Index {
       genesis_block_coinbase_transaction,
       height_limit: settings.height_limit(),
       index_addresses,
+      index_inscription_history,
       index_runes,
       index_sats,
       index_transactions,
@@ -515,6 +556,10 @@ impl Index {
 
   pub fn has_inscription_index(&self) -> bool {
     self.index_inscriptions
+  }
+
+  pub fn has_inscription_history_index(&self) -> bool {
+    self.index_inscription_history
   }
 
   pub fn has_rune_index(&self) -> bool {

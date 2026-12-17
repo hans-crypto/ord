@@ -44,6 +44,7 @@ pub use server_config::ServerConfig;
 mod accept_encoding;
 mod accept_json;
 mod error;
+mod history;
 pub mod query;
 mod r;
 mod server_config;
@@ -242,6 +243,24 @@ impl Server {
           get(Self::gallery_paginated),
         )
         .route("/gallery/{inscription_query}/{item}", get(Self::item))
+        .route("/history/address/{address}", get(history::address))
+        .route(
+          "/history/address/{address}/{page}",
+          get(history::address_paginated),
+        )
+        .route(
+          "/history/inscription/{inscription_id}",
+          get(history::inscription),
+        )
+        .route(
+          "/history/inscription/{inscription_id}/{page}",
+          get(history::inscription_paginated),
+        )
+        .route("/history/tx/{txid}", get(history::transaction))
+        .route(
+          "/history/tx/{txid}/{page}",
+          get(history::transaction_paginated),
+        )
         .route("/input/{block}/{transaction}/{input}", get(Self::input))
         .route("/inscription/{inscription_query}", get(Self::inscription))
         .route(
@@ -9707,6 +9726,100 @@ next
       &vec![unbound_outpoint()],
       StatusCode::BAD_REQUEST,
       "outpoint 0000000000000000000000000000000000000000000000000000000000000000:0 may not be queried in batch",
+    );
+  }
+
+  fn history_server() -> TestServer {
+    TestServer::builder()
+      .chain(Chain::Regtest)
+      .ord_flag("--index-inscription-history")
+      .build()
+  }
+
+  /// Creates an inscription in block 2 and moves it to `address(1)` in block 3.
+  fn create_and_transfer(server: &TestServer) -> (InscriptionId, Txid) {
+    server.mine_blocks(1);
+
+    let txid = server.core.broadcast_tx(TransactionTemplate {
+      inputs: &[(1, 0, 0, inscription("text/plain", "hello").to_witness())],
+      recipient: Some(address(0)),
+      ..default()
+    });
+    server.mine_blocks(1);
+
+    let transfer_txid = server.core.broadcast_tx(TransactionTemplate {
+      inputs: &[(2, 1, 0, Default::default())],
+      recipient: Some(address(1)),
+      ..default()
+    });
+    server.mine_blocks(1);
+
+    (InscriptionId { txid, index: 0 }, transfer_txid)
+  }
+
+  #[test]
+  fn history_routes_need_the_history_index() {
+    let server = TestServer::builder().chain(Chain::Regtest).build();
+    server.mine_blocks(1);
+
+    for path in [
+      format!("/history/tx/{}", txid(1)),
+      format!("/history/inscription/{}", inscription_id(1)),
+      format!("/history/address/{}", address(1)),
+    ] {
+      server.assert_response(
+        path,
+        StatusCode::NOT_FOUND,
+        "this server has no inscription history index",
+      );
+    }
+  }
+
+  #[test]
+  fn history_routes_answer_json_only() {
+    let server = history_server();
+    let (id, transfer_txid) = create_and_transfer(&server);
+
+    for path in [
+      format!("/history/inscription/{id}"),
+      format!("/history/tx/{transfer_txid}"),
+    ] {
+      assert_eq!(server.get(path).status(), StatusCode::NOT_FOUND);
+    }
+  }
+
+  #[test]
+  fn history_json() {
+    let server = history_server();
+    let (id, transfer_txid) = create_and_transfer(&server);
+
+    let history = server.get_json::<api::InscriptionHistory>(format!("/history/inscription/{id}"));
+    assert_eq!(history.page, 0);
+    assert!(!history.more);
+    assert_eq!(
+      history
+        .moves
+        .iter()
+        .map(|inscription_move| (inscription_move.height, inscription_move.txid))
+        .collect::<Vec<_>>(),
+      [(2, id.txid), (3, transfer_txid)]
+    );
+
+    pretty_assert_eq!(
+      server
+        .get_json::<api::InscriptionHistory>(format!("/history/tx/{transfer_txid}"))
+        .moves,
+      history.moves[1..]
+    );
+
+    let receiver = Chain::Regtest
+      .address_from_script(&address(1).script_pubkey())
+      .unwrap();
+    pretty_assert_eq!(
+      server
+        .get_json::<api::InscriptionHistory>(format!("/history/address/{receiver}"))
+        .moves,
+      history.moves[1..]
     );
   }
 }

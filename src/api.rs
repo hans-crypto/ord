@@ -75,6 +75,49 @@ pub struct BlockInfo {
   pub version: u32,
 }
 
+/// One move of an inscription, as recorded with `--index-inscription-history`:
+/// its creation or a transfer by one transaction. A move names only where the
+/// inscription went; where it came from is the inscription's previous move.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InscriptionMove {
+  /// The new location is an `OP_RETURN` output.
+  pub burned: bool,
+  /// The inscription was created by this transaction.
+  pub created: bool,
+  /// The inscription went to fees; `new_satpoint` is in the coinbase of this
+  /// block, or `lost` is set.
+  pub fee: bool,
+  pub height: u32,
+  /// Position of this move among the moves recorded in its block.
+  pub index: u32,
+  pub inscription_id: InscriptionId,
+  pub inscription_number: i32,
+  /// The coinbase had no room for the inscription's sat, so it is in the lost
+  /// sats range.
+  pub lost: bool,
+  pub new_address: Option<Address<NetworkUnchecked>>,
+  pub new_satpoint: SatPoint,
+  /// The output now holding the inscription; `None` when it is lost or
+  /// unbound.
+  pub new_script_pubkey: Option<ScriptBuf>,
+  pub sequence_number: u32,
+  /// The transaction that moved the inscription. For a move to fees this is
+  /// the transaction that paid the fee, not the coinbase.
+  pub txid: Txid,
+  /// The inscription was created unbound.
+  pub unbound: bool,
+  /// Value of the output now holding the inscription; `None` when it is lost
+  /// or unbound.
+  pub value: Option<u64>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct InscriptionHistory {
+  pub more: bool,
+  pub moves: Vec<InscriptionMove>,
+  pub page: usize,
+}
+
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Children {
   pub ids: Vec<InscriptionId>,
