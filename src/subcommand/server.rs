@@ -7,11 +7,12 @@ use {
   super::*,
   crate::templates::{
     AddressHtml, BlockHtml, BlocksHtml, ChildrenHtml, ClockSvg, CollectionsHtml, GalleriesHtml,
-    GalleryHtml, HomeHtml, InputHtml, InscriptionHtml, InscriptionsBlockHtml, InscriptionsHtml,
-    ItemHtml, OutputHtml, PageContent, PageHtml, ParentsHtml, PreviewAudioHtml, PreviewCodeHtml,
-    PreviewFontHtml, PreviewImageHtml, PreviewMarkdownHtml, PreviewModelHtml, PreviewPdfHtml,
-    PreviewTextHtml, PreviewUnknownHtml, PreviewVideoHtml, RareTxt, RuneHtml, RuneNotFoundHtml,
-    RunesHtml, SatHtml, SatscardHtml, TransactionHtml,
+    GalleryHtml, HistoryHtml, HistorySubject, HomeHtml, InputHtml, InscriptionHtml,
+    InscriptionsBlockHtml, InscriptionsHtml, ItemHtml, OutputHtml, PageContent, PageHtml,
+    ParentsHtml, PreviewAudioHtml, PreviewCodeHtml, PreviewFontHtml, PreviewImageHtml,
+    PreviewMarkdownHtml, PreviewModelHtml, PreviewPdfHtml, PreviewTextHtml, PreviewUnknownHtml,
+    PreviewVideoHtml, RareTxt, RuneHtml, RuneNotFoundHtml, RunesHtml, SatHtml, SatscardHtml,
+    TransactionHtml,
   },
   axum::{
     Router,
@@ -1403,11 +1404,23 @@ impl Server {
 
       let inscription_count = index.inscription_count(txid)?;
 
+      let inscription_history = if index.has_inscription_history_index() {
+        let (moves, more) = index.get_transaction_history_paginated(txid, PAGE_SIZE, 0)?;
+        Some(api::InscriptionHistory {
+          more,
+          moves,
+          page: 0,
+        })
+      } else {
+        None
+      };
+
       Ok(if accept_json {
         Json(api::Transaction {
           chain: server_config.chain,
           etching: index.get_etching(txid)?,
           inscription_count,
+          inscription_history: None,
           transaction,
           txid,
         })
@@ -1417,6 +1430,7 @@ impl Server {
           chain: server_config.chain,
           etching: index.get_etching(txid)?,
           inscription_count,
+          inscription_history,
           transaction,
           txid,
         }
@@ -1887,6 +1901,11 @@ impl Server {
           height: info.height,
           id: info.id,
           inscription,
+          latest_moves: if index.has_inscription_history_index() {
+            Some(index.get_latest_inscription_moves(info.id, 4)?)
+          } else {
+            None
+          },
           next: info.next,
           number: info.number,
           output: txout,
@@ -9776,16 +9795,201 @@ next
   }
 
   #[test]
-  fn history_routes_answer_json_only() {
+  fn history_routes_answer_html() {
+    let server = history_server();
+    let (id, transfer_txid) = create_and_transfer(&server);
+    let receiver = Chain::Regtest
+      .address_from_script(&address(1).script_pubkey())
+      .unwrap();
+
+    for (path, title) in [
+      (
+        format!("/history/inscription/{id}"),
+        "Inscription 0".to_string(),
+      ),
+      (
+        format!("/history/tx/{transfer_txid}"),
+        format!("Transaction {transfer_txid}"),
+      ),
+      (
+        format!("/history/address/{receiver}"),
+        format!("Address {receiver}"),
+      ),
+    ] {
+      server.assert_response_regex(
+        path,
+        StatusCode::OK,
+        format!(".*<title>Inscription History of {title}</title>.*<ul class='monospace moves'>.*"),
+      );
+    }
+  }
+
+  #[test]
+  fn transaction_page_shows_the_inscription_moves() {
     let server = history_server();
     let (id, transfer_txid) = create_and_transfer(&server);
 
-    for path in [
-      format!("/history/inscription/{id}"),
-      format!("/history/tx/{transfer_txid}"),
+    let to = SatPoint {
+      outpoint: OutPoint::new(transfer_txid, 0),
+      offset: 0,
+    };
+    let receiver = Chain::Regtest
+      .address_from_script(&address(1).script_pubkey())
+      .unwrap();
+
+    server.assert_response_regex(
+      format!("/tx/{transfer_txid}"),
+      StatusCode::OK,
+      format!(
+        r".*<h2>Inscription Moves</h2>
+<ul class='monospace moves'>
+  <li>
+    <a href=/inscription/{id}>Inscription 0</a>
+    <dl>
+      <dt>event</dt>
+      <dd>moved</dd>
+      <dt>block</dt>
+      <dd><a href=/block/3>3</a></dd>
+      <dt>to</dt>
+      <dd><a class=collapse href=/output/{}>{to}</a></dd>
+      <dt>address</dt>
+      <dd><a class=collapse href=/history/address/{receiver}>{receiver}</a></dd>
+      <dt>value</dt>
+      <dd>5000000000</dd>
+    </dl>
+  </li>
+</ul>
+.*",
+        to.outpoint,
+      ),
+    );
+  }
+
+  #[test]
+  fn address_history_page_links_the_address_page_only_with_the_address_index() {
+    for (address_index, header) in [
+      (false, "<h1>Inscription History of Address {receiver}</h1>"),
+      (
+        true,
+        "<h1>Inscription History of <a href=/address/{receiver}>Address {receiver}</a></h1>",
+      ),
     ] {
-      assert_eq!(server.get(path).status(), StatusCode::NOT_FOUND);
+      let mut builder = TestServer::builder()
+        .chain(Chain::Regtest)
+        .ord_flag("--index-inscription-history");
+      if address_index {
+        builder = builder.ord_flag("--index-addresses");
+      }
+      let server = builder.build();
+      create_and_transfer(&server);
+
+      let receiver = Chain::Regtest
+        .address_from_script(&address(1).script_pubkey())
+        .unwrap();
+
+      server.assert_response_regex(
+        format!("/history/address/{receiver}"),
+        StatusCode::OK,
+        format!(
+          ".*{}.*",
+          header.replace("{receiver}", &receiver.to_string())
+        ),
+      );
     }
+  }
+
+  #[test]
+  fn transaction_page_has_no_moves_section_without_the_history_index() {
+    let server = TestServer::builder().chain(Chain::Regtest).build();
+    let (_, transfer_txid) = create_and_transfer(&server);
+
+    let body = server.get(format!("/tx/{transfer_txid}")).text().unwrap();
+
+    assert!(body.contains("<h1>Transaction"), "{body}");
+    assert!(!body.contains("Inscription Moves"), "{body}");
+  }
+
+  #[test]
+  fn transaction_page_has_no_moves_section_for_a_transaction_without_moves() {
+    let server = history_server();
+    server.mine_blocks(1);
+
+    let txid = server.core.broadcast_tx(TransactionTemplate {
+      inputs: &[(1, 0, 0, Default::default())],
+      ..default()
+    });
+    server.mine_blocks(1);
+
+    let body = server.get(format!("/tx/{txid}")).text().unwrap();
+
+    assert!(body.contains("<h1>Transaction"), "{body}");
+    assert!(!body.contains("Inscription Moves"), "{body}");
+  }
+
+  #[test]
+  fn transaction_json_has_no_moves() {
+    let server = history_server();
+    let (_, transfer_txid) = create_and_transfer(&server);
+
+    let json = server.get_json::<serde_json::Value>(format!("/tx/{transfer_txid}"));
+    assert!(json.get("inscription_count").is_some(), "{json}");
+    assert!(json.get("inscription_history").is_none(), "{json}");
+  }
+
+  #[test]
+  fn inscription_page_shows_its_history() {
+    let server = history_server();
+    let (id, transfer_txid) = create_and_transfer(&server);
+
+    server.assert_response_regex(
+      format!("/inscription/{id}"),
+      StatusCode::OK,
+      format!(
+        r".*<dt>history</dt>
+  <dd>
+    <ul class='monospace moves'>
+  <li>
+    <dl>
+      <dt>created by</dt>
+      <dd><a class=collapse href=/tx/{}>.*</a></dd>
+.*
+      <dt>moved by</dt>
+      <dd><a class=collapse href=/tx/{transfer_txid}>{transfer_txid}</a></dd>
+.*
+    <div class=center>
+      <a href=/history/inscription/{id}>all \(2\)</a>
+    </div>
+  </dd>
+.*",
+        id.txid,
+      ),
+    );
+  }
+
+  #[test]
+  fn history_page_lists_moves_and_pages() {
+    let server = history_server();
+    let (id, _) = create_and_transfer(&server);
+
+    server.assert_response_regex(
+      format!("/history/inscription/{id}"),
+      StatusCode::OK,
+      format!(
+        r".*<title>Inscription History of Inscription 0</title>.*
+<h1>Inscription History of <a href=/inscription/{id}>Inscription 0</a></h1>
+<ul class='monospace moves'>.*<dt>created by</dt>.*<dt>moved by</dt>.*</ul>\s*<div class=center>
+prev
+next
+</div>
+.*"
+      ),
+    );
+
+    server.assert_response_regex(
+      format!("/history/inscription/{id}/1"),
+      StatusCode::OK,
+      r".*<h3>No inscription moves</h3>.*",
+    );
   }
 
   #[test]

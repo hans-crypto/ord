@@ -1,0 +1,22 @@
+%% if let Some(href) = self.subject.href(self.address_index) {
+<h1>Inscription History of <a href={{ href }}>{{ self.subject }}</a></h1>
+%% } else {
+<h1>Inscription History of {{ self.subject }}</h1>
+%% }
+%% if self.moves.is_empty() {
+<h3>No inscription moves</h3>
+%% } else {
+{{ Trusted(self.moves_html()) }}
+<div class=center>
+%% if let Some(prev_page) = &self.prev_page {
+  <a class=prev href={{ self.subject.history_path() }}/{{ prev_page }}>prev</a>
+%% } else {
+prev
+%% }
+%% if let Some(next_page) = &self.next_page {
+  <a class=next href={{ self.subject.history_path() }}/{{ next_page }}>next</a>
+%% } else {
+next
+%% }
+</div>
+%% }

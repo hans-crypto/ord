@@ -55,6 +55,15 @@
     </div>
   </dd>
 %% }
+%% if let Some((moves, count)) = &self.latest_moves {
+  <dt>history</dt>
+  <dd>
+    {{ Trusted(InscriptionMovesHtml { chain: self.chain, moves, show_inscription: false, show_transaction: true }) }}
+    <div class=center>
+      <a href=/history/inscription/{{self.id}}>all ({{ count }})</a>
+    </div>
+  </dd>
+%% }
 %% if let Some(rune) = self.rune {
   <dt>rune</dt>
   <dd><a href=/rune/{{ rune }}>{{ rune }}</a></dd>

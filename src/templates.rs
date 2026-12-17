@@ -10,9 +10,11 @@ pub(crate) use {
   collections::CollectionsHtml,
   galleries::GalleriesHtml,
   gallery::GalleryHtml,
+  history::{HistoryHtml, HistorySubject},
   home::HomeHtml,
   iframe::Iframe,
   input::InputHtml,
+  inscription_moves::InscriptionMovesHtml,
   inscriptions::InscriptionsHtml,
   inscriptions_block::InscriptionsBlockHtml,
   metadata::MetadataHtml,
@@ -42,10 +44,12 @@ mod clock;
 pub mod collections;
 mod galleries;
 mod gallery;
+mod history;
 mod home;
 mod iframe;
 mod input;
 pub mod inscription;
+mod inscription_moves;
 pub mod inscriptions;
 mod inscriptions_block;
 mod item;

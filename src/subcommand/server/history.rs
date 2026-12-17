@@ -1,5 +1,5 @@
 //! Inscription history routes, served with `--index-inscription-history`.
-//! They answer JSON only, as `/outputs/{address}` does.
+//! Each route answers HTML, or JSON with `Accept: application/json`.
 
 use super::*;
 
@@ -14,14 +14,26 @@ fn require_history_index(index: &Index) -> ServerResult<()> {
 }
 
 fn respond(
+  server_config: Arc<ServerConfig>,
+  index: &Index,
   accept_json: bool,
+  subject: HistorySubject,
   page: usize,
   (moves, more): (Vec<api::InscriptionMove>, bool),
 ) -> Response {
   if accept_json {
     Json(api::InscriptionHistory { more, moves, page }).into_response()
   } else {
-    StatusCode::NOT_FOUND.into_response()
+    HistoryHtml {
+      address_index: index.has_address_index(),
+      chain: server_config.chain,
+      moves,
+      next_page: more.then_some(page + 1),
+      prev_page: page.checked_sub(1),
+      subject,
+    }
+    .page(server_config)
+    .into_response()
   }
 }
 
@@ -50,19 +62,28 @@ pub(super) async fn address_paginated(
     let history =
       index.get_script_pubkey_history_paginated(&address.script_pubkey(), PAGE_SIZE, page)?;
 
-    Ok(respond(accept_json, page, history))
+    Ok(respond(
+      server_config,
+      &index,
+      accept_json,
+      HistorySubject::Address(address),
+      page,
+      history,
+    ))
   })
 }
 
 pub(super) async fn inscription(
+  server_config: Extension<Arc<ServerConfig>>,
   index: Extension<Arc<Index>>,
   Path(inscription_id): Path<InscriptionId>,
   accept_json: AcceptJson,
 ) -> ServerResult {
-  inscription_paginated(index, Path((inscription_id, 0)), accept_json).await
+  inscription_paginated(server_config, index, Path((inscription_id, 0)), accept_json).await
 }
 
 pub(super) async fn inscription_paginated(
+  Extension(server_config): Extension<Arc<ServerConfig>>,
   Extension(index): Extension<Arc<Index>>,
   Path((inscription_id, page)): Path<(InscriptionId, usize)>,
   AcceptJson(accept_json): AcceptJson,
@@ -70,23 +91,39 @@ pub(super) async fn inscription_paginated(
   task::block_in_place(|| {
     require_history_index(&index)?;
 
+    let entry = index
+      .get_inscription_entry(inscription_id)?
+      .ok_or_not_found(|| format!("inscription {inscription_id}"))?;
+
     let history = index
       .get_inscription_history_paginated(inscription_id, PAGE_SIZE, page)?
       .ok_or_not_found(|| format!("inscription {inscription_id}"))?;
 
-    Ok(respond(accept_json, page, history))
+    Ok(respond(
+      server_config,
+      &index,
+      accept_json,
+      HistorySubject::Inscription {
+        id: inscription_id,
+        number: entry.inscription_number,
+      },
+      page,
+      history,
+    ))
   })
 }
 
 pub(super) async fn transaction(
+  server_config: Extension<Arc<ServerConfig>>,
   index: Extension<Arc<Index>>,
   Path(txid): Path<Txid>,
   accept_json: AcceptJson,
 ) -> ServerResult {
-  transaction_paginated(index, Path((txid, 0)), accept_json).await
+  transaction_paginated(server_config, index, Path((txid, 0)), accept_json).await
 }
 
 pub(super) async fn transaction_paginated(
+  Extension(server_config): Extension<Arc<ServerConfig>>,
   Extension(index): Extension<Arc<Index>>,
   Path((txid, page)): Path<(Txid, usize)>,
   AcceptJson(accept_json): AcceptJson,
@@ -96,6 +133,13 @@ pub(super) async fn transaction_paginated(
 
     let history = index.get_transaction_history_paginated(txid, PAGE_SIZE, page)?;
 
-    Ok(respond(accept_json, page, history))
+    Ok(respond(
+      server_config,
+      &index,
+      accept_json,
+      HistorySubject::Transaction(txid),
+      page,
+      history,
+    ))
   })
 }

@@ -262,6 +262,7 @@ fn inscription_page() {
         ..default()
       },
       id: inscription,
+      latest_moves: None,
       number: 0,
       next: None,
       output: Some(TxOut {

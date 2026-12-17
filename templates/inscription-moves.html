@@ -1,0 +1,46 @@
+<ul class='monospace moves'>
+%% for inscription_move in self.moves {
+  <li>
+%%   if self.show_inscription {
+    <a href=/inscription/{{ inscription_move.inscription_id }}>Inscription {{ inscription_move.inscription_number }}</a>
+%%   }
+    <dl>
+%%   if self.show_transaction {
+      <dt>{{ if inscription_move.created { "created by" } else { "moved by" } }}</dt>
+      <dd><a class=collapse href=/tx/{{ inscription_move.txid }}>{{ inscription_move.txid }}</a></dd>
+%%   } else {
+      <dt>event</dt>
+      <dd>{{ if inscription_move.created { "created" } else { "moved" } }}</dd>
+%%   }
+      <dt>block</dt>
+      <dd><a href=/block/{{ inscription_move.height }}>{{ inscription_move.height }}</a></dd>
+%%   if inscription_move.unbound {
+      <dt>to</dt>
+      <dd>unbound</dd>
+%%   } else if inscription_move.lost {
+      <dt>to</dt>
+      <dd>fees, lost</dd>
+%%   } else {
+      <dt>to</dt>
+      <dd><a class=collapse href=/output/{{ inscription_move.new_satpoint.outpoint }}>{{ inscription_move.new_satpoint }}</a></dd>
+%%     if inscription_move.fee {
+      <dt>via</dt>
+      <dd>fees, to the coinbase</dd>
+%%     }
+%%     if inscription_move.burned {
+      <dt>burned</dt>
+      <dd>OP_RETURN output</dd>
+%%     }
+%%     if let Some(address) = self.address(&inscription_move.new_script_pubkey) {
+      <dt>address</dt>
+      <dd><a class=collapse href=/history/address/{{ address }}>{{ address }}</a></dd>
+%%     }
+%%     if let Some(value) = inscription_move.value {
+      <dt>value</dt>
+      <dd>{{ value }}</dd>
+%%     }
+%%   }
+    </dl>
+  </li>
+%% }
+</ul>

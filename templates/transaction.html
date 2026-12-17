@@ -7,6 +7,15 @@
 %% }
 </div>
 %% }
+%% if let Some(history) = &self.inscription_history {
+%%   if !history.moves.is_empty() {
+<h2>Inscription Moves</h2>
+{{ Trusted(InscriptionMovesHtml { chain: self.chain, moves: &history.moves, show_inscription: true, show_transaction: false }) }}
+%%     if history.more {
+<div class=center><a href=/history/tx/{{ self.txid }}>all</a></div>
+%%     }
+%%   }
+%% }
 <dl>
 %% if let Some(rune) = self.etching {
   <dt>etching</dt>

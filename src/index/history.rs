@@ -222,6 +222,43 @@ impl Index {
     self.load_moves(&rtx, keys, page_size).map(Some)
   }
 
+  /// The last `n` moves of an inscription, oldest first, and the number of
+  /// all its moves.
+  pub(crate) fn get_latest_inscription_moves(
+    &self,
+    inscription_id: InscriptionId,
+    n: usize,
+  ) -> Result<(Vec<api::InscriptionMove>, u64)> {
+    let rtx = self.database.begin_read()?;
+
+    let Some(sequence_number) = rtx
+      .open_table(INSCRIPTION_ID_TO_SEQUENCE_NUMBER)?
+      .get(&inscription_id.store())?
+      .map(|guard| guard.value())
+    else {
+      return Ok((Vec::new(), 0));
+    };
+
+    let table = rtx.open_table(SEQUENCE_NUMBER_TO_HISTORY)?;
+
+    let count = table
+      .range((sequence_number, 0)..=(sequence_number, u32::MAX))?
+      .next_back()
+      .transpose()?
+      .map_or(0, |(key, _)| u64::from(key.value().1) + 1);
+
+    let start = u32::try_from(count.saturating_sub(u64::try_from(n).unwrap_or(u64::MAX)))?;
+
+    let keys = table
+      .range((sequence_number, start)..=(sequence_number, u32::MAX))?
+      .map(|result| result.map(|(_, key)| key.value()))
+      .collect::<Result<Vec<HistoryKey>, StorageError>>()?;
+
+    let (moves, _) = self.load_moves(&rtx, keys, n)?;
+
+    Ok((moves, count))
+  }
+
   pub(crate) fn get_transaction_history_paginated(
     &self,
     txid: Txid,
@@ -911,6 +948,46 @@ pub(super) mod tests {
     wtx.commit().unwrap();
 
     assert_eq!(page(&context, 2), (txids[4..5].to_vec(), false));
+  }
+
+  #[test]
+  fn latest_moves_are_the_last_n_oldest_first_with_the_count_of_all() {
+    for context in configurations() {
+      context.mine_blocks(1);
+
+      let create_txid = context.core.broadcast_tx(TransactionTemplate {
+        inputs: &[(1, 0, 0, inscription("text/plain", "hello").to_witness())],
+        ..default()
+      });
+      context.mine_blocks(1);
+      let id = InscriptionId {
+        txid: create_txid,
+        index: 0,
+      };
+
+      let first = context.core.broadcast_tx(TransactionTemplate {
+        inputs: &[(2, 1, 0, Default::default())],
+        ..default()
+      });
+      context.mine_blocks(1);
+
+      let second = context.core.broadcast_tx(TransactionTemplate {
+        inputs: &[(3, 1, 0, Default::default())],
+        ..default()
+      });
+      context.mine_blocks(1);
+
+      let (moves, count) = context.index.get_latest_inscription_moves(id, 2).unwrap();
+      assert_eq!(count, 3);
+      assert_eq!(
+        moves.iter().map(|m| m.txid).collect::<Vec<_>>(),
+        [first, second]
+      );
+
+      let (moves, count) = context.index.get_latest_inscription_moves(id, 10).unwrap();
+      assert_eq!(count, 3);
+      assert_eq!(moves.len(), 3);
+    }
   }
 
   #[test]
