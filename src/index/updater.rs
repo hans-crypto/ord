@@ -520,7 +520,7 @@ impl Updater<'_> {
       latest_child_to_collection: &mut latest_child_to_collection,
       lost_sats,
       next_sequence_number,
-      reward: Height(self.height).subsidy(),
+      reward: self.index.settings.chain().subsidy(Height(self.height)),
       sat_to_sequence_number: &mut sat_to_sequence_number,
       sequence_number_to_children: &mut sequence_number_to_children,
       sequence_number_to_entry: &mut sequence_number_to_inscription_entry,
@@ -535,9 +535,10 @@ impl Updater<'_> {
 
     if self.index.index_sats {
       let h = Height(self.height);
-      if h.subsidy() > 0 {
+      let subsidy = self.index.settings.chain().subsidy(h);
+      if subsidy > 0 {
         let start = h.starting_sat();
-        coinbase_inputs.extend(SatRange::store((start.n(), (start + h.subsidy()).n())));
+        coinbase_inputs.extend(SatRange::store((start.n(), (start + subsidy).n())));
         self.sat_ranges_since_flush += 1;
       }
     }

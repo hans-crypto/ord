@@ -113,6 +113,26 @@ impl State {
     addresses
   }
 
+  /// Subsidy of the next block, as computed by Bitcoin Core's
+  /// `GetBlockSubsidy`. Regtest halves every 150 blocks, all other networks
+  /// every 210,000 blocks.
+  pub(crate) fn next_block_subsidy(&self) -> u64 {
+    let height = u64::try_from(self.hashes.len()).unwrap();
+
+    let halving_interval = match self.network {
+      Network::Regtest => 150,
+      _ => 210_000,
+    };
+
+    let halvings = height / halving_interval;
+
+    if halvings >= 64 {
+      0
+    } else {
+      (50 * COIN_VALUE) >> halvings
+    }
+  }
+
   #[track_caller]
   pub(crate) fn mine_block(&mut self, subsidy: u64) -> Block {
     let coinbase = Transaction {

@@ -6363,6 +6363,108 @@ mod tests {
   }
 
   #[test]
+  fn inscription_spent_as_fee_after_regtest_halving_lands_in_coinbase() {
+    for context in Context::configurations() {
+      context.mine_blocks(1);
+
+      let txid = context.core.broadcast_tx(TransactionTemplate {
+        inputs: &[(1, 0, 0, inscription("text/plain", "hello").to_witness())],
+        outputs: 2,
+        output_values: &[COIN_VALUE, 49 * COIN_VALUE],
+        ..default()
+      });
+
+      let inscription_id = InscriptionId { txid, index: 0 };
+
+      context.mine_blocks(148);
+
+      assert_eq!(context.index.block_count().unwrap(), 150);
+
+      context.core.broadcast_tx(TransactionTemplate {
+        inputs: &[(2, 1, 0, Witness::new())],
+        fee: COIN_VALUE,
+        ..default()
+      });
+
+      let blocks = context.mine_blocks(1);
+
+      let coinbase = &blocks[0].txdata[0];
+
+      assert_eq!(coinbase.output[0].value.to_sat(), 26 * COIN_VALUE);
+
+      context.index.assert_inscription_location(
+        inscription_id,
+        SatPoint {
+          outpoint: OutPoint {
+            txid: coinbase.compute_txid(),
+            vout: 0,
+          },
+          offset: 25 * COIN_VALUE,
+        },
+        Some(50 * COIN_VALUE),
+      );
+
+      assert_eq!(context.index.statistic(Statistic::LostSats), 0);
+    }
+  }
+
+  #[test]
+  fn inscription_spent_as_fee_at_height_150_on_other_chains_is_unchanged() {
+    for chain in [
+      Chain::Mainnet,
+      Chain::Testnet,
+      Chain::Testnet4,
+      Chain::Signet,
+    ] {
+      for args in [
+        vec!["--integration-test"],
+        vec!["--integration-test", "--index-sats"],
+      ] {
+        let context = Context::builder().chain(chain).args(args).build();
+
+        context.mine_blocks(1);
+
+        let txid = context.core.broadcast_tx(TransactionTemplate {
+          inputs: &[(1, 0, 0, inscription("text/plain", "hello").to_witness())],
+          outputs: 2,
+          output_values: &[COIN_VALUE, 49 * COIN_VALUE],
+          ..default()
+        });
+
+        let inscription_id = InscriptionId { txid, index: 0 };
+
+        context.mine_blocks(148);
+
+        context.core.broadcast_tx(TransactionTemplate {
+          inputs: &[(2, 1, 0, Witness::new())],
+          fee: COIN_VALUE,
+          ..default()
+        });
+
+        let blocks = context.mine_blocks(1);
+
+        let coinbase = &blocks[0].txdata[0];
+
+        assert_eq!(coinbase.output[0].value.to_sat(), 51 * COIN_VALUE);
+
+        context.index.assert_inscription_location(
+          inscription_id,
+          SatPoint {
+            outpoint: OutPoint {
+              txid: coinbase.compute_txid(),
+              vout: 0,
+            },
+            offset: 50 * COIN_VALUE,
+          },
+          Some(50 * COIN_VALUE),
+        );
+
+        assert_eq!(context.index.statistic(Statistic::LostSats), 0);
+      }
+    }
+  }
+
+  #[test]
   fn pre_jubilee_first_reinscription_after_cursed_inscription_is_blessed() {
     for context in Context::configurations() {
       context.mine_blocks(1);
