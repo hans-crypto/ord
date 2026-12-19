@@ -67,6 +67,22 @@ impl Chain {
     }
   }
 
+  /// Number of blocks between subsidy halvings, from Bitcoin Core's
+  /// `consensus.nSubsidyHalvingInterval` in `src/kernel/chainparams.cpp`.
+  pub(crate) fn subsidy_halving_interval(self) -> u32 {
+    match self {
+      Self::Regtest => 150,
+      Self::Mainnet | Self::Signet | Self::Testnet | Self::Testnet4 => SUBSIDY_HALVING_INTERVAL,
+    }
+  }
+
+  /// Block subsidy at `height` on this chain. Used for the coinbase reward,
+  /// which on regtest halves more often than sat numbering, which always
+  /// follows the mainnet schedule.
+  pub(crate) fn subsidy(self, height: Height) -> u64 {
+    Epoch(height.n() / self.subsidy_halving_interval()).subsidy()
+  }
+
   pub(crate) fn genesis_block(self) -> Block {
     bitcoin::blockdata::constants::genesis_block(self.network())
   }
@@ -141,6 +157,44 @@ impl FromStr for Chain {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn subsidy() {
+    for chain in [
+      Chain::Mainnet,
+      Chain::Testnet,
+      Chain::Testnet4,
+      Chain::Signet,
+    ] {
+      for height in [
+        0,
+        149,
+        150,
+        209_999,
+        210_000,
+        420_000,
+        6_929_999,
+        6_930_000,
+        u32::MAX,
+      ] {
+        assert_eq!(
+          chain.subsidy(Height(height)),
+          Height(height).subsidy(),
+          "{chain} {height}"
+        );
+      }
+    }
+
+    assert_eq!(Chain::Regtest.subsidy(Height(0)), 50 * COIN_VALUE);
+    assert_eq!(Chain::Regtest.subsidy(Height(149)), 50 * COIN_VALUE);
+    assert_eq!(Chain::Regtest.subsidy(Height(150)), 25 * COIN_VALUE);
+    assert_eq!(Chain::Regtest.subsidy(Height(299)), 25 * COIN_VALUE);
+    assert_eq!(Chain::Regtest.subsidy(Height(300)), 1_250_000_000);
+    assert_eq!(Chain::Regtest.subsidy(Height(150 * 32)), 1);
+    assert_eq!(Chain::Regtest.subsidy(Height(150 * 33 - 1)), 1);
+    assert_eq!(Chain::Regtest.subsidy(Height(150 * 33)), 0);
+    assert_eq!(Chain::Regtest.subsidy(Height(u32::MAX)), 0);
+  }
 
   #[test]
   fn from_str() {

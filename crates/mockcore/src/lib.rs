@@ -260,7 +260,13 @@ impl Handle {
 
   #[track_caller]
   pub fn mine_blocks(&self, n: u64) -> Vec<Block> {
-    self.mine_blocks_with_subsidy(n, 50 * COIN_VALUE)
+    let mut bitcoin_rpc_data = self.state();
+    let mut blocks = Vec::new();
+    for _ in 0..n {
+      let subsidy = bitcoin_rpc_data.next_block_subsidy();
+      blocks.push(bitcoin_rpc_data.mine_block(subsidy));
+    }
+    blocks
   }
 
   #[track_caller]
