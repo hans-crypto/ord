@@ -149,6 +149,36 @@ impl Index {
     self.load_moves(&rtx, keys, page_size)
   }
 
+  /// The latest `n` moves, oldest first, and the number of all moves.
+  pub(crate) fn get_latest_moves(
+    &self,
+    inscription_id: InscriptionId,
+    n: u32,
+  ) -> Result<(Vec<api::InscriptionMove>, u32)> {
+    let rtx = self.database.begin_read()?;
+
+    let sequence_number = rtx
+      .open_table(INSCRIPTION_ID_TO_SEQUENCE_NUMBER)?
+      .get(&inscription_id.store())?
+      .ok_or_else(|| anyhow!("inscription {inscription_id} not found"))?
+      .value();
+
+    let count = rtx
+      .open_table(SEQUENCE_NUMBER_TO_MOVE)?
+      .range((sequence_number, 0)..=(sequence_number, u32::MAX))?
+      .next_back()
+      .transpose()?
+      .map_or(0, |(key, _)| key.value().1 + 1);
+
+    let keys = (count.saturating_sub(n)..count)
+      .map(|position| (sequence_number, position))
+      .collect();
+
+    let (moves, _) = self.load_moves(&rtx, keys, n.into_usize())?;
+
+    Ok((moves, count))
+  }
+
   fn get_moves_paginated(
     &self,
     table: TableDefinition<(&'static [u8], u32), MoveKey>,
@@ -648,6 +678,32 @@ pub(super) mod tests {
       wtx.commit().unwrap();
 
       assert_eq!(page(2).unwrap(), (ids[4..5].to_vec(), false));
+    }
+  }
+
+  #[test]
+  fn latest_moves() {
+    for context in configurations() {
+      context.mine_blocks(1);
+
+      let id = create(&context, 1);
+
+      for block in 2..4 {
+        context.core.broadcast_tx(TransactionTemplate {
+          inputs: &[(block, 1, 0, default())],
+          ..default()
+        });
+        context.mine_blocks(1);
+      }
+
+      let moves = inscription_moves(&context, id);
+      assert_eq!(moves.len(), 3);
+
+      pretty_assert_eq!(
+        context.index.get_latest_moves(id, 2).unwrap(),
+        (moves[1..].to_vec(), 3)
+      );
+      pretty_assert_eq!(context.index.get_latest_moves(id, 4).unwrap(), (moves, 3));
     }
   }
 

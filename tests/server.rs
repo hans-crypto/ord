@@ -262,6 +262,8 @@ fn inscription_page() {
         ..default()
       },
       id: inscription,
+      move_count: 0,
+      moves: Default::default(),
       number: 0,
       next: None,
       output: Some(TxOut {

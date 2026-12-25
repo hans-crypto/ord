@@ -1,0 +1,24 @@
+<ul class=monospace>
+%% for inscription_move in &self.moves {
+  <li>
+%% if self.show_inscription {
+    <a href=/inscription/{{ inscription_move.inscription_id }}>Inscription {{ inscription_move.inscription_number }}</a>
+%% }
+    <dl>
+      <dt>event</dt><dd>{{ if inscription_move.txid == inscription_move.inscription_id.txid { "created" } else { "transferred" } }}{{ if inscription_move.burned { ", burned" } else { "" } }}</dd>
+      <dt>height</dt><dd><a href=/block/{{ inscription_move.height }}>{{ inscription_move.height }}</a></dd>
+%% if self.txid != Some(inscription_move.txid) {
+      <dt>transaction</dt><dd><a class=collapse href=/tx/{{ inscription_move.txid }}>{{ inscription_move.txid }}</a></dd>
+%% }
+      <dt>location</dt><dd><a class=collapse href=/satpoint/{{ inscription_move.satpoint }}>{{ inscription_move.satpoint }}</a></dd>
+%% if let Some(address) = &inscription_move.address {
+%% let address = address.assume_checked_ref();
+      <dt>recipient</dt><dd><a class=collapse href=/history/address/{{ address }}>{{ address }}</a></dd>
+%% }
+%% if let Some(value) = inscription_move.value {
+      <dt>value</dt><dd>{{ value }}</dd>
+%% }
+    </dl>
+  </li>
+%% }
+</ul>

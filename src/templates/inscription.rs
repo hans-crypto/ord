@@ -10,6 +10,8 @@ pub struct InscriptionHtml {
   pub height: u32,
   pub id: InscriptionId,
   pub inscription: Inscription,
+  pub move_count: u32,
+  pub moves: InscriptionMovesHtml,
   pub next: Option<InscriptionId>,
   pub number: i32,
   pub output: Option<TxOut>,

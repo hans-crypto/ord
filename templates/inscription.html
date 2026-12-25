@@ -142,4 +142,13 @@
   <dd>{{ self.satpoint.offset }}</dd>
   <dt>ethereum teleburn address</dt>
   <dd class=collapse>{{ teleburn::Ethereum::from(self.id) }}</dd>
+%% if self.move_count > 0 {
+  <dt>history</dt>
+  <dd>
+    {{ Trusted(&self.moves) }}
+    <div class=center>
+      <a href=/history/inscription/{{self.id}}>all ({{ self.move_count }})</a>
+    </div>
+  </dd>
+%% }
 </dl>

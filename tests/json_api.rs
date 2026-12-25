@@ -591,6 +591,7 @@ fn get_transaction() {
       chain: Chain::Mainnet,
       etching: None,
       inscription_count: 0,
+      moves: Default::default(),
       transaction,
       txid,
     }
