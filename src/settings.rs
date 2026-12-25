@@ -21,6 +21,7 @@ pub struct Settings {
   index: Option<PathBuf>,
   index_addresses: bool,
   index_cache_size: Option<usize>,
+  index_inscription_history: bool,
   index_runes: bool,
   index_sats: bool,
   index_transactions: bool,
@@ -137,6 +138,7 @@ impl Settings {
       index: self.index.or(source.index),
       index_addresses: self.index_addresses || source.index_addresses,
       index_cache_size: self.index_cache_size.or(source.index_cache_size),
+      index_inscription_history: self.index_inscription_history || source.index_inscription_history,
       index_runes: self.index_runes || source.index_runes,
       index_sats: self.index_sats || source.index_sats,
       index_transactions: self.index_transactions || source.index_transactions,
@@ -176,6 +178,7 @@ impl Settings {
       index: options.index,
       index_addresses: options.index_addresses,
       index_cache_size: options.index_cache_size,
+      index_inscription_history: options.index_inscription_history,
       index_runes: options.index_runes,
       index_sats: options.index_sats,
       index_transactions: options.index_transactions,
@@ -267,6 +270,7 @@ impl Settings {
       index: get_path("INDEX"),
       index_addresses: get_bool("INDEX_ADDRESSES"),
       index_cache_size: get_usize("INDEX_CACHE_SIZE")?,
+      index_inscription_history: get_bool("INDEX_INSCRIPTION_HISTORY"),
       index_runes: get_bool("INDEX_RUNES"),
       index_sats: get_bool("INDEX_SATS"),
       index_transactions: get_bool("INDEX_TRANSACTIONS"),
@@ -300,6 +304,7 @@ impl Settings {
       index: None,
       index_addresses: true,
       index_cache_size: None,
+      index_inscription_history: false,
       index_runes: true,
       index_sats: true,
       index_transactions: false,
@@ -377,6 +382,7 @@ impl Settings {
           usize::try_from(sys.total_memory() / 4)?
         }
       }),
+      index_inscription_history: self.index_inscription_history,
       index_runes: self.index_runes,
       index_sats: self.index_sats,
       index_transactions: self.index_transactions,
@@ -564,6 +570,10 @@ impl Settings {
 
   pub fn index_addresses_raw(&self) -> bool {
     self.index_addresses
+  }
+
+  pub fn index_inscription_history_raw(&self) -> bool {
+    self.index_inscription_history
   }
 
   pub fn index_inscriptions_raw(&self) -> bool {
@@ -1106,6 +1116,7 @@ mod tests {
       ("INDEX", "index"),
       ("INDEX_ADDRESSES", "1"),
       ("INDEX_CACHE_SIZE", "4"),
+      ("INDEX_INSCRIPTION_HISTORY", "1"),
       ("INDEX_RUNES", "1"),
       ("INDEX_SATS", "1"),
       ("INDEX_TRANSACTIONS", "1"),
@@ -1155,6 +1166,7 @@ mod tests {
         index: Some("index".into()),
         index_addresses: true,
         index_cache_size: Some(4),
+        index_inscription_history: true,
         index_runes: true,
         index_sats: true,
         index_transactions: true,
@@ -1189,6 +1201,7 @@ mod tests {
           "--height-limit=3",
           "--index-addresses",
           "--index-cache-size=4",
+          "--index-inscription-history",
           "--index-runes",
           "--index-sats",
           "--index-transactions",
@@ -1221,6 +1234,7 @@ mod tests {
         index: Some("index".into()),
         index_addresses: true,
         index_cache_size: Some(4),
+        index_inscription_history: true,
         index_runes: true,
         index_sats: true,
         index_transactions: true,

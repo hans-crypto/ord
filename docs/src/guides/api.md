@@ -1445,6 +1445,218 @@ curl -s -H "Accept: application/json" \
 <details>
   <summary>
     <code>GET</code>
+    <code><b>/history/address/&lt;ADDRESS&gt;</b></code>
+  </summary>
+
+### Description
+
+List the first 100 inscription creations and transfers to an address, oldest first.
+Requires index with `--index-inscription-history` flag.
+
+### Example
+
+```bash
+curl -s -H "Accept: application/json" \
+  http://0.0.0.0/history/address/bcrt1qhl452zcq3ng5kzajzkx9jnzncml9tnskep8yuq
+```
+
+```json
+{
+  "more": false,
+  "moves": [
+    {
+      "address": "bcrt1qhl452zcq3ng5kzajzkx9jnzncml9tnskep8yuq",
+      "burned": false,
+      "height": 3,
+      "inscription_id": "52c38209eeaaef24546a38d8e45ec1f05d537c92548740c0c144852e69d12b0ci0",
+      "inscription_number": 0,
+      "satpoint": "59d158f7bbb8a9e7e19f6646054cc5332865bafd62894b3c8e00ddb72e5cf1b4:0:0",
+      "txid": "59d158f7bbb8a9e7e19f6646054cc5332865bafd62894b3c8e00ddb72e5cf1b4",
+      "value": 5000000000
+    }
+  ],
+  "page": 0
+}
+```
+</details>
+
+<details>
+  <summary>
+    <code>GET</code>
+    <code><b>/history/address/&lt;ADDRESS&gt;/&lt;PAGE&gt;</b></code>
+  </summary>
+
+### Description
+
+List a specific page of 100 inscription creations and transfers to an address.
+Requires index with `--index-inscription-history` flag.
+
+### Example
+
+```bash
+curl -s -H "Accept: application/json" \
+  http://0.0.0.0/history/address/bcrt1qhl452zcq3ng5kzajzkx9jnzncml9tnskep8yuq/1
+```
+
+```json
+{
+  "more": false,
+  "moves": [],
+  "page": 1
+}
+```
+</details>
+
+<details>
+  <summary>
+    <code>GET</code>
+    <code><b>/history/inscription/&lt;INSCRIPTION_ID&gt;</b></code>
+  </summary>
+
+### Description
+
+List the creation and first 99 transfers of an inscription, oldest first.
+Requires index with `--index-inscription-history` flag.
+
+`satpoint`, `address`, and `value` describe where the inscription is after the
+move. `address` is `null` if the output has no address, and `value` is `null` if
+the inscription is lost or unbound. If an inscription is spent as fee, `txid` is
+the transaction which paid the fee, and `satpoint` is in the coinbase
+transaction.
+
+### Example
+
+```bash
+curl -s -H "Accept: application/json" \
+  http://0.0.0.0/history/inscription/52c38209eeaaef24546a38d8e45ec1f05d537c92548740c0c144852e69d12b0ci0
+```
+
+```json
+{
+  "more": false,
+  "moves": [
+    {
+      "address": "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080",
+      "burned": false,
+      "height": 2,
+      "inscription_id": "52c38209eeaaef24546a38d8e45ec1f05d537c92548740c0c144852e69d12b0ci0",
+      "inscription_number": 0,
+      "satpoint": "52c38209eeaaef24546a38d8e45ec1f05d537c92548740c0c144852e69d12b0c:0:0",
+      "txid": "52c38209eeaaef24546a38d8e45ec1f05d537c92548740c0c144852e69d12b0c",
+      "value": 5000000000
+    },
+    {
+      "address": "bcrt1qhl452zcq3ng5kzajzkx9jnzncml9tnskep8yuq",
+      "burned": false,
+      "height": 3,
+      "inscription_id": "52c38209eeaaef24546a38d8e45ec1f05d537c92548740c0c144852e69d12b0ci0",
+      "inscription_number": 0,
+      "satpoint": "59d158f7bbb8a9e7e19f6646054cc5332865bafd62894b3c8e00ddb72e5cf1b4:0:0",
+      "txid": "59d158f7bbb8a9e7e19f6646054cc5332865bafd62894b3c8e00ddb72e5cf1b4",
+      "value": 5000000000
+    }
+  ],
+  "page": 0
+}
+```
+</details>
+
+<details>
+  <summary>
+    <code>GET</code>
+    <code><b>/history/inscription/&lt;INSCRIPTION_ID&gt;/&lt;PAGE&gt;</b></code>
+  </summary>
+
+### Description
+
+List a specific page of 100 moves of an inscription.
+Requires index with `--index-inscription-history` flag.
+
+### Example
+
+```bash
+curl -s -H "Accept: application/json" \
+  http://0.0.0.0/history/inscription/52c38209eeaaef24546a38d8e45ec1f05d537c92548740c0c144852e69d12b0ci0/1
+```
+
+```json
+{
+  "more": false,
+  "moves": [],
+  "page": 1
+}
+```
+</details>
+
+<details>
+  <summary>
+    <code>GET</code>
+    <code><b>/history/tx/&lt;TRANSACTION_ID&gt;</b></code>
+  </summary>
+
+### Description
+
+List the first 100 inscriptions created or transferred by a transaction. A
+coinbase transaction also lists the inscriptions it received as fees.
+Requires index with `--index-inscription-history` flag.
+
+### Example
+
+```bash
+curl -s -H "Accept: application/json" \
+  http://0.0.0.0/history/tx/59d158f7bbb8a9e7e19f6646054cc5332865bafd62894b3c8e00ddb72e5cf1b4
+```
+
+```json
+{
+  "more": false,
+  "moves": [
+    {
+      "address": "bcrt1qhl452zcq3ng5kzajzkx9jnzncml9tnskep8yuq",
+      "burned": false,
+      "height": 3,
+      "inscription_id": "52c38209eeaaef24546a38d8e45ec1f05d537c92548740c0c144852e69d12b0ci0",
+      "inscription_number": 0,
+      "satpoint": "59d158f7bbb8a9e7e19f6646054cc5332865bafd62894b3c8e00ddb72e5cf1b4:0:0",
+      "txid": "59d158f7bbb8a9e7e19f6646054cc5332865bafd62894b3c8e00ddb72e5cf1b4",
+      "value": 5000000000
+    }
+  ],
+  "page": 0
+}
+```
+</details>
+
+<details>
+  <summary>
+    <code>GET</code>
+    <code><b>/history/tx/&lt;TRANSACTION_ID&gt;/&lt;PAGE&gt;</b></code>
+  </summary>
+
+### Description
+
+List a specific page of 100 inscriptions created or transferred by a transaction.
+Requires index with `--index-inscription-history` flag.
+
+### Example
+
+```bash
+curl -s -H "Accept: application/json" \
+  http://0.0.0.0/history/tx/59d158f7bbb8a9e7e19f6646054cc5332865bafd62894b3c8e00ddb72e5cf1b4/1
+```
+
+```json
+{
+  "more": false,
+  "moves": [],
+  "page": 1
+}
+```
+</details>
+
+<details>
+  <summary>
+    <code>GET</code>
     <code><b>/inscription/&lt;INSCRIPTION_ID&gt;</b></code>
   </summary>
 

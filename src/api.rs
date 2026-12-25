@@ -103,6 +103,29 @@ pub struct ParentInscriptions {
   pub page: usize,
 }
 
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct InscriptionHistory {
+  pub more: bool,
+  pub moves: Vec<InscriptionMove>,
+  pub page: usize,
+}
+
+/// The creation or transfer of an inscription by the transaction `txid`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InscriptionMove {
+  pub address: Option<Address<NetworkUnchecked>>,
+  pub burned: bool,
+  pub height: u32,
+  pub inscription_id: InscriptionId,
+  pub inscription_number: i32,
+  /// Location of the inscription after the move.
+  pub satpoint: SatPoint,
+  /// If the inscription was spent as fee, the transaction which paid the fee.
+  pub txid: Txid,
+  /// `None` if the inscription is lost or unbound.
+  pub value: Option<u64>,
+}
+
 #[derive(Debug, PartialEq, Serialize, Deserialize, Clone)]
 pub struct Inscription {
   pub address: Option<String>,

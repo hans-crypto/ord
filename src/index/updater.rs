@@ -1,6 +1,6 @@
 use {
   self::{inscription_updater::InscriptionUpdater, rune_updater::RuneUpdater},
-  super::{fetcher::Fetcher, *},
+  super::{fetcher::Fetcher, history::HistoryUpdater, *},
   futures::future::try_join_all,
   tokio::sync::{
     broadcast::{self, error::TryRecvError},
@@ -515,6 +515,11 @@ impl Updater<'_> {
       flotsam: Vec::new(),
       gallery_sequence_numbers: &mut gallery_sequence_numbers,
       height: self.height,
+      history_updater: self
+        .index
+        .index_inscription_history
+        .then(|| HistoryUpdater::new(wtx, self.index.settings.chain(), self.height))
+        .transpose()?,
       home_inscription_count,
       home_inscriptions: &mut home_inscriptions,
       id_to_sequence_number: inscription_id_to_sequence_number,
@@ -883,5 +888,73 @@ impl Updater<'_> {
     Reorg::update_savepoints(self.index, self.height)?;
 
     Ok(())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use {
+    super::*,
+    crate::index::history::tests::{
+      configurations, create, first_output, inscription_moves, regtest_address, transaction_moves,
+    },
+  };
+
+  #[test]
+  fn moves_in_uncommitted_block_do_not_survive_crash() {
+    for context in configurations() {
+      context.mine_blocks(1);
+
+      let id = create(&context, 1);
+
+      let txid = context.core.broadcast_tx(TransactionTemplate {
+        inputs: &[(2, 1, 0, default())],
+        ..default()
+      });
+      let block = context.mine_blocks_with_update(1, false).remove(0);
+
+      {
+        let mut updater = Updater {
+          height: 3,
+          index: &context.index,
+          outputs_cached: 0,
+          outputs_traversed: 0,
+          sat_ranges_since_flush: 0,
+        };
+
+        let (mut output_sender, mut txout_receiver) =
+          Updater::spawn_fetcher(&context.index).unwrap();
+
+        let mut wtx = context.index.begin_write().unwrap();
+
+        updater
+          .index_block(
+            &mut output_sender,
+            &mut txout_receiver,
+            &mut wtx,
+            block.into(),
+            &mut HashMap::new(),
+          )
+          .unwrap();
+
+        assert!(
+          wtx
+            .open_table(SEQUENCE_NUMBER_TO_MOVE)
+            .unwrap()
+            .get((0, 1))
+            .unwrap()
+            .is_some()
+        );
+      }
+
+      context.core.invalidate_tip();
+      context.mine_blocks(1);
+
+      pretty_assert_eq!(
+        inscription_moves(&context, id),
+        [first_output(id, 2, id.txid, regtest_address(0))]
+      );
+      assert_eq!(transaction_moves(&context, txid), []);
+    }
   }
 }
